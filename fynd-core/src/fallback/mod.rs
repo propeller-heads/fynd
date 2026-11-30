@@ -23,7 +23,7 @@ use num_bigint::BigUint;
 use rustc_hash::FxHashMap;
 use tracing::debug;
 use tycho_execution::encoding::evm::swap_encoder::FallbackProtocol;
-use tycho_simulation::tycho_common::models::{protocol::ProtocolComponent, Address};
+use tycho_simulation::tycho_common::models::{protocol::ProtocolComponent, Address, Chain};
 
 use crate::{
     algorithm::sim_guard::GuardedProtocolSim,
@@ -428,11 +428,26 @@ impl FallbackPoolIndex {
     }
 }
 
+/// Chains whose `TychoFallbackRouter` quotes Uniswap V3 pools through a static quoter rather than
+/// by simulating the swap.
+const STATIC_QUOTER_CHAINS: &[Chain] = &[Chain::Ethereum, Chain::Base, Chain::Polygon];
+
+/// Uniswap V3 forks the static quoter cannot read.
+///
+/// The quoter decodes `slot0()` as seven words and these forks return six, so on
+/// `STATIC_QUOTER_CHAINS` every quote of such a pool reverts: the router keeps the pAMM whatever
+/// the pool offers and spends about 110k gas on the failed quote. Their swaps still work, and the
+/// chains that simulate the quote price them correctly.
+const STATIC_QUOTER_UNREADABLE_FORKS: &[&str] =
+    &["aerodrome_slipstreams", "velodrome_slipstreams", "aero_cl"];
+
 /// Whether `component` can serve as a fallback pool.
 ///
 /// Its protocol system must map to a fallback protocol that its chain's `TychoFallbackRouter`
 /// runs, per tycho-execution's `FallbackProtocol`, and it must hold at least two tokens. A
-/// Uniswap V4 pool must also have a zero or absent hook: hooked pools are not supported.
+/// Uniswap V4 pool must also have a zero or absent hook: hooked pools are not supported. A pool
+/// of a fork the chain's router cannot quote is left out too: see
+/// `STATIC_QUOTER_UNREADABLE_FORKS`.
 ///
 /// Native ETH is judged per pair rather than here: a pool holding it alongside ERC20 coins still
 /// serves the pairs that do not touch it. See `FallbackPoolIndex::insert`.
@@ -441,6 +456,11 @@ fn is_fallback_candidate(component: &ProtocolComponent) -> bool {
         return false;
     };
     if !protocol.supported_on(component.chain) || component.tokens.len() < 2 {
+        return false;
+    }
+    if STATIC_QUOTER_CHAINS.contains(&component.chain) &&
+        STATIC_QUOTER_UNREADABLE_FORKS.contains(&component.protocol_system.as_str())
+    {
         return false;
     }
     if protocol != FallbackProtocol::UniswapV4 {
@@ -496,7 +516,7 @@ mod tests {
     use rstest::rstest;
     use tycho_simulation::{
         tycho_client::feed::{BlockHeader, SynchronizerState},
-        tycho_common::{models::Chain, Bytes},
+        tycho_common::Bytes,
         tycho_core::simulation::protocol_sim::ProtocolSim,
     };
 
@@ -654,7 +674,8 @@ mod tests {
             (Chain::Ethereum, "vm:curve"),
             (Chain::Ethereum, "fluid_v1"),
             (Chain::Base, "uniswap_v3"),
-            (Chain::Base, "aerodrome_slipstreams"),
+            (Chain::Arbitrum, "aerodrome_slipstreams"),
+            (Chain::Arbitrum, "aero_cl"),
             (Chain::Base, "aerodrome_v1"),
         ];
         for (chain, system) in supported {
@@ -678,6 +699,23 @@ mod tests {
         // A pool of one token serves no pair, so it would be filed under nothing.
         let single = util::component_with_protocol("pool", "uniswap_v2", &pair[..1]);
         assert!(!is_fallback_candidate(&single));
+    }
+
+    /// A Slipstream-style fork is left out where the router quotes Uniswap V3 through the static
+    /// quoter, which cannot read its pools.
+    #[rstest]
+    fn test_is_fallback_candidate_static_quoter_unreadable_fork(
+        #[values(Chain::Ethereum, Chain::Base, Chain::Polygon)] chain: Chain,
+        #[values("aerodrome_slipstreams", "velodrome_slipstreams", "aero_cl")] system: &str,
+    ) {
+        let pair = [util::token(1, "WETH"), util::token(2, "USDC")];
+        let mut fork = util::component_with_protocol("pool", system, &pair);
+        fork.chain = chain;
+        assert!(!is_fallback_candidate(&fork), "{system} must not qualify on {chain}");
+
+        let mut uniswap_v3 = util::component_with_protocol("pool", "uniswap_v3", &pair);
+        uniswap_v3.chain = chain;
+        assert!(is_fallback_candidate(&uniswap_v3), "uniswap_v3 must qualify on {chain}");
     }
 
     /// `TychoFallbackRouter` runs Uniswap V4 without hook data or value, so a hooked pool or one
