@@ -30,7 +30,7 @@ Fynd is a DEX aggregator provided under the [Fynd License 1.0](../reference/lice
 The hosted API runs the **latest released Fynd** with **routing settings tuned per chain by the Fynd team**, so you always track the newest routing improvements without managing releases or worker pools yourself.
 
 {% hint style="info" %}
-**Prefer a UI?** A hosted web frontend is coming soon. Today the API is the integration surface.
+**Prefer a UI?** Swap in your browser at [swap.fynd.xyz](https://swap.fynd.xyz/).
 {% endhint %}
 
 ## What you get
@@ -51,7 +51,7 @@ export FYND_API_KEY=your-api-key
 ```
 
 {% hint style="warning" %}
-**Keep the key server-side.** The `Authorization` header is a raw secret. Never ship it in browser/client code. Proxy Fynd requests through your backend; do not call the hosted API directly from a frontend. (A hosted web frontend is coming soon — until then, all API access is server-to-server.)
+**Keep the key server-side.** The `Authorization` header is a raw secret. Never ship it in browser/client code. Proxy Fynd requests through your backend; do not call the hosted API directly from a frontend.
 {% endhint %}
 
 The key is sent as the **raw `Authorization` header value** on every request — **no `Bearer` prefix**:
