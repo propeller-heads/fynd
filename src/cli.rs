@@ -224,7 +224,8 @@ pub struct ServeArgs {
 
     /// Address of the chain's FyndJITRouter. A quote request that the authenticating proxy
     /// marks with `x-jit-router: true` is encoded to be sent there instead of to the Tycho
-    /// router, with the same calldata. Unset by default: such requests then fail to encode.
+    /// router, with the same calldata. Unset by default: such requests then go to the Tycho
+    /// router.
     #[arg(long, env)]
     pub jit_router_address: Option<Bytes>,
 
