@@ -1,4 +1,11 @@
 
+## [0.129.5](https://github.com/propeller-heads/fynd/compare/0.129.4...0.129.5) (2026-12-01)
+
+### Bug Fixes
+
+- Fix missing transactions for JIT-flagged quotes on deployments without a JIT router. Quotes for API keys enrolled in JIT now return a transaction sent to the standard router, with the same calldata, instead of failing to encode. ([bda850a](https://github.com/propeller-heads/fynd/commit/bda850a1651cd9f79486c2ddc24117e11a4630fb))
+
+
 ## [0.129.4](https://github.com/propeller-heads/fynd/compare/0.129.3...0.129.4) (2026-11-27)
 
 ### Features
