@@ -337,8 +337,8 @@ impl Encoder {
     }
 
     /// Sets the chain's `FyndJITRouter`, so a request with [`EncodingOptions::jit_router`] gets a
-    /// transaction sent to it, with the same calldata as a router call. Fails on a chain without
-    /// a router: there is nothing for it to front.
+    /// transaction sent to it, with the same calldata as a router call. Without it, such a request
+    /// goes to the router. Fails on a chain without a router: there is nothing for it to front.
     pub fn with_jit_router(mut self, jit_router: Bytes) -> Result<Self, SolveError> {
         if self.router_address.is_none() {
             return Err(SolveError::EncodingUnavailable(format!(
@@ -443,10 +443,6 @@ impl Encoder {
                 self.chain
             )));
         };
-        if encoding_options.jit_router() {
-            self.check_jit_router_encoding()?;
-        }
-
         let slippage = encoding_options.slippage();
         if slippage == 0.0 {
             tracing::warn!("slippage is 0, transaction will likely revert");
@@ -978,6 +974,7 @@ impl Encoder {
         let value =
             if token_in == router_eth { solution.amount_in().clone() } else { BigUint::ZERO };
         // FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
+        // A deployment without a FyndJITRouter sends every request to the router.
         let to = match (&self.jit_router_address, encoding_options.jit_router()) {
             (Some(jit_router), true)
                 if encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds =>
@@ -997,18 +994,6 @@ impl Encoder {
             transaction = transaction.with_client_fee_signature_offset(offset);
         }
         Ok(transaction)
-    }
-
-    /// Rejects a FyndJITRouter request when this deployment has no FyndJITRouter configured.
-    fn check_jit_router_encoding(&self) -> Result<(), SolveError> {
-        if self.jit_router_address.is_none() {
-            return Err(SolveError::EncodingUnavailable(format!(
-                "FyndJITRouter encoding is unavailable on chain '{}': no FyndJITRouter address \
-                 is configured (--jit-router-address)",
-                self.chain
-            )));
-        }
-        Ok(())
     }
 
     /// Rejects calldata the router would revert on.
@@ -2148,17 +2133,30 @@ mod tests {
         assert_eq!(jit_tx.data(), router_tx.data());
     }
 
+    /// A request for the FyndJITRouter on a deployment without one still encodes, to the router.
     #[tokio::test]
-    async fn test_encode_jit_router_fails_when_none_is_configured() {
+    async fn test_encode_jit_router_falls_back_to_the_router_when_none_is_configured() {
         let encoder = real_encoder();
-        let quote = make_order_quote(990)
-            .with_route(make_route_with_tokens(&[(make_address(0x01), make_address(0x02))]));
+        let quote = || {
+            make_order_quote(990)
+                .with_route(make_route_with_tokens(&[(make_address(0x01), make_address(0x02))]))
+        };
 
-        let result = encoder
-            .encode(vec![quote], EncodingOptions::new(0.01).with_jit_router(true))
-            .await;
+        let through_router = encoder
+            .encode(vec![quote()], EncodingOptions::new(0.01))
+            .await
+            .unwrap();
+        let requested_jit_router = encoder
+            .encode(vec![quote()], EncodingOptions::new(0.01).with_jit_router(true))
+            .await
+            .unwrap();
 
-        assert!(matches!(result, Err(SolveError::EncodingUnavailable(_))), "{result:?}");
+        let router_tx = through_router[0].transaction().unwrap();
+        let tx = requested_jit_router[0]
+            .transaction()
+            .unwrap();
+        assert_eq!(tx.to(), encoder.router_address().unwrap());
+        assert_eq!(tx.data(), router_tx.data());
     }
 
     #[tokio::test]

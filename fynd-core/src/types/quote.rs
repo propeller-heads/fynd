@@ -852,7 +852,8 @@ impl EncodingOptions {
         self.calldata_watermark.as_deref()
     }
 
-    /// Sets whether the transaction is sent to the chain's `FyndJITRouter`.
+    /// Sets whether the transaction is sent to the chain's `FyndJITRouter`. A deployment without
+    /// one sends it to the router.
     pub fn with_jit_router(mut self, jit_router: bool) -> Self {
         self.jit_router = jit_router;
         self

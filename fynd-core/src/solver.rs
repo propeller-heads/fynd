@@ -889,7 +889,7 @@ impl FyndBuilder {
 
     /// Sets the chain's `FyndJITRouter`, so a quote request asking for it is encoded to be sent
     /// there instead of to the Tycho router. Applied to the encoder at build time, whether
-    /// default or overridden. Default: none, and such requests fail to encode.
+    /// default or overridden. Default: none, and such requests go to the Tycho router.
     pub fn jit_router_address(mut self, jit_router_address: Bytes) -> Self {
         self.jit_router_address = Some(jit_router_address);
         self

@@ -353,7 +353,7 @@ impl FyndRPCBuilder {
 
     /// Sets the chain's `FyndJITRouter`, so a quote request the authenticating proxy marks with
     /// `x-jit-router: true` is encoded to be sent there instead of to the Tycho router. Default:
-    /// none, and such requests fail to encode.
+    /// none, and such requests go to the Tycho router.
     pub fn jit_router_address(mut self, jit_router_address: Bytes) -> Self {
         self.fynd_builder = self
             .fynd_builder
