@@ -5004,8 +5004,8 @@ mod tests {
     fn test_winning_protocols_totals_the_shortfall_per_protocol() {
         let mut quote = make_route_quote(&[("ekubo_v3", 0x01, 0x02), ("uniswap_v3", 0x02, 0x03)]);
         quote.set_fee_breakdown(FeeBreakdown::new(
-            BigUint::from(70u64),
-            BigUint::from(30u64),
+            BigUint::ZERO,
+            BigUint::ZERO,
             BigUint::from(100u64),
             BigUint::from(900u64),
         ));
@@ -5138,8 +5138,8 @@ mod tests {
     fn test_winning_protocols_carries_the_simulated_deviation() {
         let mut quote = make_route_quote(&[("ekubo_v3", 0x01, 0x02), ("uniswap_v3", 0x02, 0x03)]);
         quote.set_fee_breakdown(FeeBreakdown::new(
-            BigUint::from(70u64),
-            BigUint::from(30u64),
+            BigUint::ZERO,
+            BigUint::ZERO,
             BigUint::from(100u64),
             BigUint::from(900u64),
         ));

@@ -3280,7 +3280,7 @@ mod tests {
                 .unwrap()
                 .min_amount_received();
             assert_eq!(min_amount_out, biguint_to_u256(min_amount_received));
-            assert!(*min_amount_received < BigUint::from(990u64));
+            assert!(*min_amount_received > BigUint::from(990u64), "the floor follows the raise");
         }
 
         #[tokio::test]
@@ -3337,16 +3337,17 @@ mod tests {
             let unhooked_fees = without_hook[0].fee_breakdown().unwrap();
             let fees = with_hook[0].fee_breakdown().unwrap();
             let rates = FeeRates::new(100_000, 20_000_000, FEE_SCALE);
-            let (router_fee, client_fee) =
-                Encoder::calculate_fees(&raised_amount_out, 100, rates).unwrap();
-            assert_eq!(*fees.router_fee(), router_fee);
-            assert_eq!(*fees.client_fee(), client_fee);
-            assert_eq!(fees.min_amount_received(), unhooked_fees.min_amount_received());
-            assert_eq!(fees.max_slippage(), unhooked_fees.max_slippage());
+            let raised_fees =
+                Encoder::calculate_fee_breakdown(&raised_amount_out, 100, 0.01, rates).unwrap();
+            assert_eq!(fees.router_fee(), raised_fees.router_fee());
+            assert_eq!(fees.client_fee(), raised_fees.client_fee());
+            assert_eq!(fees.min_amount_received(), raised_fees.min_amount_received());
+            assert_eq!(fees.max_slippage(), raised_fees.max_slippage());
+            assert!(fees.min_amount_received() > unhooked_fees.min_amount_received());
             let tx = with_hook[0].transaction().unwrap();
             let (_, _, _, _, min_amount_out, _, _, _) =
                 <SingleSwapCalldata as SolValue>::abi_decode_params(&tx.data()[4..]).unwrap();
-            assert_eq!(min_amount_out, biguint_to_u256(unhooked_fees.min_amount_received()));
+            assert_eq!(min_amount_out, biguint_to_u256(raised_fees.min_amount_received()));
         }
 
         #[rstest]
@@ -3481,6 +3482,62 @@ mod tests {
             assert_eq!(result[0].status(), QuoteStatus::Success);
             assert_eq!(result[0].subsidy_amount(), Some(&BigUint::from(5u64)));
             assert_eq!(*result[0].amount_out(), BigUint::from(995u64));
+        }
+
+        #[test]
+        fn test_with_min_amount_out_keeps_every_other_field() {
+            let address = |byte| Bytes::from(make_address(byte).as_ref());
+            let solution = Solution::new(
+                address(0xAA),
+                address(0xBB),
+                address(0x01),
+                address(0x02),
+                BigUint::from(1_000u64),
+                BigUint::from(990u64),
+                BigUint::from(980u64),
+                vec![],
+            )
+            .with_user_transfer_type(UserTransferType::TransferFromPermit2)
+            .with_origin(address(0xCC));
+            let solution = AttachSubsidy
+                .apply(&make_order_quote(990), solution)
+                .unwrap();
+
+            let rebuilt = with_min_amount_out(solution.clone(), BigUint::from(985u64)).unwrap();
+
+            assert_eq!(*rebuilt.min_amount_out(), BigUint::from(985u64));
+            assert_eq!(
+                changed_solution_field(&solution, &rebuilt, &["min_amount_out"]).unwrap(),
+                None
+            );
+        }
+
+        #[tokio::test]
+        async fn test_raised_floor_keeps_subsidy() {
+            let registry = SwapEncoderRegistry::new(Chain::Ethereum)
+                .add_default_encoders(None)
+                .unwrap();
+            let tycho_encoder = TychoRouterEncoderBuilder::new()
+                .chain(Chain::Ethereum)
+                .swap_encoder_registry(registry)
+                .build()
+                .unwrap();
+            let encoder =
+                encoder_with(Chain::Ethereum, Arc::new(EncodeWithoutSubsidy(tycho_encoder)));
+            let quote = make_order_quote(990)
+                .with_route(make_route_with_tokens(&[(make_address(0x01), make_address(0x02))]));
+            let opts = EncodingOptions::new(0.01).with_solution_hook(Arc::new(AttachSubsidy));
+
+            let result = encoder
+                .encode(vec![quote], opts)
+                .await
+                .unwrap();
+
+            assert_eq!(result[0].status(), QuoteStatus::Success);
+            assert_eq!(result[0].subsidy_amount(), Some(&BigUint::from(5u64)));
+            assert_eq!(*result[0].amount_out(), BigUint::from(995u64));
+            let fees = result[0].fee_breakdown().unwrap();
+            assert_eq!(fees.min_amount_received() + fees.max_slippage(), BigUint::from(995u64));
         }
 
         #[tokio::test]
