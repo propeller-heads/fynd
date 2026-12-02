@@ -28,10 +28,12 @@ pub(crate) fn deviation_bps(quote: &OrderQuote, simulated_amount_out: &BigUint) 
 
 /// How far a simulated amount sits from what the route alone promised after fees, in basis points.
 ///
-/// The baseline is `min_amount_received + max_slippage`, which a solution hook leaves as computed
-/// from the route's output. A hook's raise is paid only when its payer accepts it, so this figure
-/// reads a route that filled as quoted as no deviation whether or not the raise was paid. A paid
-/// raise reads as a gain. For an unhooked quote it equals [`deviation_bps`].
+/// A solution hook's raise is in `amount_out` and in the fee breakdown, but not in the route's
+/// swaps. When the route's output is below `amount_out`, the baseline is that output less the
+/// same share of fees; otherwise it is the baseline of [`deviation_bps`]. A hook's raise is paid
+/// only when its payer accepts it, so this figure reads a route that filled as quoted as no
+/// deviation whether or not the raise was paid. A paid raise reads as a gain. For an unhooked
+/// quote it equals [`deviation_bps`].
 ///
 /// Returns `None` in the same cases as [`deviation_bps`].
 pub(crate) fn route_deviation_bps(
@@ -39,8 +41,22 @@ pub(crate) fn route_deviation_bps(
     simulated_amount_out: &BigUint,
 ) -> Option<f64> {
     let fees = quote.fee_breakdown()?;
-    let quoted = fees.min_amount_received() + fees.max_slippage();
+    let amount_out = quote.amount_out();
+    let after_fees = amount_out
+        .checked_sub(&(fees.router_fee() + fees.client_fee()))
+        .unwrap_or_default();
+    let quoted = match route_output(quote) {
+        Some(route_output) if route_output < *amount_out => route_output * &after_fees / amount_out,
+        _ => after_fees,
+    };
     deviation_from(&quoted, simulated_amount_out)
+}
+
+/// What the quote's route delivers in its output token, the token its last swap ends in.
+fn route_output(quote: &OrderQuote) -> Option<BigUint> {
+    let route = quote.route()?;
+    let token_out = route.swaps().last()?.token_out();
+    Some(route.amount_out(token_out))
 }
 
 /// The deviation of `simulated` from `quoted`, in basis points, or `None` when `quoted` is zero or

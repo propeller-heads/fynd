@@ -34,10 +34,11 @@ use crate::{OrderQuote, SolveError};
 /// quote.
 ///
 /// The quote reports the hooked `expected_amount_out` as `amount_out` and moves
-/// `amount_out_net_gas` by the same difference. The fee breakdown's `router_fee` and `client_fee`
-/// are computed on the hooked amount, because the router takes both fees on the full output.
-/// `min_amount_received`, `max_slippage` and the per-swap amounts of the route stay as computed
-/// before the hook, because the hook's raise is not guaranteed on chain.
+/// `amount_out_net_gas` by the same difference. The fee breakdown and `min_amount_out` are
+/// computed on the hooked amount: the router takes its fees on the full output, and a client that
+/// checks the floor against `amount_out` and its slippage reads the slippage it asked for. The
+/// per-swap amounts of the route stay as computed before the hook. The raise is not guaranteed on
+/// chain, so a route that fills without it has the slippage less the raise before it reverts.
 pub trait SolutionHook: Debug + Send + Sync + RefUnwindSafe {
     /// Returns the `Solution` to encode for `quote`.
     ///
