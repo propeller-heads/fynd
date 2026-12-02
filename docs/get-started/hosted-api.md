@@ -39,6 +39,7 @@ The hosted API runs the **latest released Fynd** with **routing settings tuned p
 * **Latest Fynd version.** The hosted backends track the newest Fynd release; you don't pin or upgrade anything. (During beta, the surface area may change — see the [FAQ](#faq) for version and deprecation notes.)
 * **Optimized routing.** Worker-pool and algorithm configuration are tuned per chain by the Fynd team. Hosted backends run the full default protocol set — see the [list of supported protocols](https://docs.propellerheads.xyz/tycho/for-solvers/supported-protocols).
 * **Same quote API as self-hosted.** The per-chain request/response bodies are identical to running `fynd serve` yourself — see [API reference](../reference/api.md). The hosted gateway adds a `/{chain}` path segment and API-key auth; a self-hosted instance serves one chain at `/v1/…` with no auth.
+* **Interactive API docs.** Try every endpoint in Swagger UI at [fynd-api.propellerheads.xyz/docs/hosted/](https://fynd-api.propellerheads.xyz/docs/hosted/). Click **Authorize** and paste your API key, without a `Bearer` prefix.
 
 ## Get an API key
 
@@ -102,7 +103,7 @@ curl -H "Authorization: $FYND_API_KEY" \
 {
   "chain_id": 1,
   "router_address": "0xda892c989d07a18b5dd3f392d949f00df15c5736",
-  "jit_router_address": "0xdaa2fe509de861d53e81940fdb8353b33126c930",
+  "jit_router_address": "0x7e67f82476bb4bd4c5078f63e5a588dfd9cdd91e",
   "to_address": "0xda892c989d07a18b5dd3f392d949f00df15c5736",
   "permit2_address": "0x000000000022d473030f116ddee9f6b43ac78ba3",
   "version": "0.97.0"

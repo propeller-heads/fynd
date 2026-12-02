@@ -433,7 +433,7 @@ export interface components {
              * @description Address of the chain's `FyndJITRouter`, which fronts the Tycho router with the same
              *     entrypoints so a block builder can improve a route just in time; `null` where this
              *     deployment has none.
-             * @example 0xDAa2Fe509DE861D53e81940fDb8353B33126c930
+             * @example 0x7e67f82476bb4bd4c5078F63e5a588dFD9CDD91E
              */
             jit_router_address?: string | null;
             /**

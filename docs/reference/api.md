@@ -5,6 +5,11 @@ icon: plug
 
 # API Specifications
 
+To try the API in your browser, use Swagger UI:
+
+* Hosted API: [fynd-api.propellerheads.xyz/docs/hosted/](https://fynd-api.propellerheads.xyz/docs/hosted/). Click **Authorize** and paste your API key.
+* Self-hosted instance: `/docs/` on your server, for example `http://localhost:3000/docs/`.
+
 
 
 {% openapi-operation spec="fynd" path="/v1/health" method="get" %}

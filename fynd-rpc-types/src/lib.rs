@@ -1593,7 +1593,7 @@ pub struct InstanceInfo {
     #[serde(default)]
     #[cfg_attr(
         feature = "openapi",
-        schema(value_type = Option<String>, example = "0xDAa2Fe509DE861D53e81940fDb8353B33126c930")
+        schema(value_type = Option<String>, example = "0x7e67f82476bb4bd4c5078F63e5a588dFD9CDD91E")
     )]
     jit_router_address: Option<Bytes>,
     /// Contract this caller's quotes are sent to as `transaction.to`: `jit_router_address` when
