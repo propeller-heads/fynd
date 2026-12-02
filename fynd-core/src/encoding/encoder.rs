@@ -178,42 +178,6 @@ fn solution_from_quote(
     .with_origin(quote.sender().clone()))
 }
 
-/// Returns `solution` with `min_amount_out` in its place.
-///
-/// tycho's `Solution` has no setter, so it is rebuilt from its parts, and the rebuild is checked
-/// to differ from `solution` in `min_amount_out` alone: a field tycho adds later fails the quote
-/// here instead of being dropped.
-fn with_min_amount_out(
-    solution: Solution,
-    min_amount_out: BigUint,
-) -> Result<Solution, SolveError> {
-    let rebuilt = Solution::new(
-        solution.sender().clone(),
-        solution.receiver().clone(),
-        solution.token_in().clone(),
-        solution.token_out().clone(),
-        solution.amount_in().clone(),
-        solution.expected_amount_out().clone(),
-        min_amount_out,
-        solution.swaps().to_vec(),
-    )
-    .with_user_transfer_type(solution.user_transfer_type().clone());
-    let rebuilt = match solution.origin() {
-        Some(origin) => rebuilt.with_origin(origin.clone()),
-        None => rebuilt,
-    };
-    let rebuilt = match solution.subsidy() {
-        Some(subsidy) => rebuilt.with_subsidy(subsidy.clone()),
-        None => rebuilt,
-    };
-    if let Some(field) = changed_solution_field(&solution, &rebuilt, &["min_amount_out"])? {
-        return Err(SolveError::FailedEncoding(format!(
-            "setting min_amount_out on the hooked solution also changed {field}"
-        )));
-    }
-    Ok(rebuilt)
-}
-
 /// Converts a slippage fraction (`0.005` = 0.5%) to whole basis points, clamped to 0..=10_000.
 fn slippage_bps(slippage: f64) -> u32 {
     (slippage * 10_000.0)
@@ -226,7 +190,7 @@ fn slippage_bps(slippage: f64) -> u32 {
 /// encodes the solution.
 const HOOK_MUTABLE_FIELDS: &[&str] = &["expected_amount_out", "subsidy"];
 
-/// Returns the name of the first field outside `mutable_fields` where `hooked` differs from
+/// Returns the name of the first field outside `HOOK_MUTABLE_FIELDS` where `hooked` differs from
 /// `original`.
 ///
 /// Compares the serialized solutions, so a field tycho adds later is checked without a change
@@ -235,7 +199,6 @@ const HOOK_MUTABLE_FIELDS: &[&str] = &["expected_amount_out", "subsidy"];
 fn changed_solution_field(
     original_solution: &Solution,
     hooked_solution: &Solution,
-    mutable_fields: &[&str],
 ) -> Result<Option<String>, SolveError> {
     let serialize = |solution: &Solution| match serde_json::to_value(solution) {
         Ok(Value::Object(fields)) => Ok(fields),
@@ -252,7 +215,7 @@ fn changed_solution_field(
     let changed_field = original
         .into_iter()
         .find(|(field, value)| {
-            !mutable_fields.contains(&field.as_str()) && hooked.get(field) != Some(value)
+            !HOOK_MUTABLE_FIELDS.contains(&field.as_str()) && hooked.get(field) != Some(value)
         })
         .map(|(field, _)| field);
     if changed_field.is_some() {
@@ -580,12 +543,11 @@ impl Encoder {
             encoding_options.slippage(),
             fee_rates,
         )?;
-        let solution = with_min_amount_out(
-            solution,
+        let solution = solution.with_min_amount_out(
             fee_breakdown
                 .min_amount_received()
                 .clone(),
-        )?;
+        );
         Ok(PreparedSolution { solution, fee_breakdown, fee_rates })
     }
 
@@ -601,7 +563,7 @@ impl Encoder {
         solution: Solution,
     ) -> Result<Solution, SolveError> {
         let hooked = hook.apply(quote, solution.clone())?;
-        if let Some(field) = changed_solution_field(&solution, &hooked, HOOK_MUTABLE_FIELDS)? {
+        if let Some(field) = changed_solution_field(&solution, &hooked)? {
             return Err(SolveError::FailedEncoding(format!(
                 "the solution hook changed {field}; it may change only {}",
                 HOOK_MUTABLE_FIELDS.join(", ")
@@ -3482,34 +3444,6 @@ mod tests {
             assert_eq!(result[0].status(), QuoteStatus::Success);
             assert_eq!(result[0].subsidy_amount(), Some(&BigUint::from(5u64)));
             assert_eq!(*result[0].amount_out(), BigUint::from(995u64));
-        }
-
-        #[test]
-        fn test_with_min_amount_out_keeps_every_other_field() {
-            let address = |byte| Bytes::from(make_address(byte).as_ref());
-            let solution = Solution::new(
-                address(0xAA),
-                address(0xBB),
-                address(0x01),
-                address(0x02),
-                BigUint::from(1_000u64),
-                BigUint::from(990u64),
-                BigUint::from(980u64),
-                vec![],
-            )
-            .with_user_transfer_type(UserTransferType::TransferFromPermit2)
-            .with_origin(address(0xCC));
-            let solution = AttachSubsidy
-                .apply(&make_order_quote(990), solution)
-                .unwrap();
-
-            let rebuilt = with_min_amount_out(solution.clone(), BigUint::from(985u64)).unwrap();
-
-            assert_eq!(*rebuilt.min_amount_out(), BigUint::from(985u64));
-            assert_eq!(
-                changed_solution_field(&solution, &rebuilt, &["min_amount_out"]).unwrap(),
-                None
-            );
         }
 
         #[tokio::test]

@@ -237,3 +237,11 @@ debug = true
 # for derived data. The workspace's own code keeps the debug settings.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Solution::with_min_amount_out (propeller-heads/tycho#1950) on tycho 0.540.1, until tycho releases it.
+[patch.crates-io]
+tycho-client = { git = "https://github.com/propeller-heads/tycho", branch = "kt/solution-min-amount-out-setter-0.540.1" }
+tycho-common = { git = "https://github.com/propeller-heads/tycho", branch = "kt/solution-min-amount-out-setter-0.540.1" }
+tycho-ethereum = { git = "https://github.com/propeller-heads/tycho", branch = "kt/solution-min-amount-out-setter-0.540.1" }
+tycho-execution = { git = "https://github.com/propeller-heads/tycho", branch = "kt/solution-min-amount-out-setter-0.540.1" }
+tycho-simulation = { git = "https://github.com/propeller-heads/tycho", branch = "kt/solution-min-amount-out-setter-0.540.1" }
