@@ -434,7 +434,8 @@ mod tests {
         assert_eq!(json, format!(r#"{{"fallback_protocol":"aerodrome_v1","pool":"{pool}"}}"#));
     }
 
-    /// A Slipstream pool keeps Uniswap V3's `swap` and callback, so it encodes as `uniswap_v3`.
+    /// Eden's static quoter cannot price a Slipstream pool, so it encodes as `slipstreams`, which
+    /// the router quotes by simulation, rather than as `uniswap_v3`.
     #[test]
     fn test_slipstreams_user_data() {
         let json = fallback_user_data(
@@ -446,7 +447,7 @@ mod tests {
 
         assert_eq!(
             json,
-            format!(r#"{{"fallback_protocol":"uniswap_v3","pool":"{USDC_WETH_USV3}"}}"#)
+            format!(r#"{{"fallback_protocol":"slipstreams","pool":"{USDC_WETH_USV3}"}}"#)
         );
     }
 
