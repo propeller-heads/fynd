@@ -676,8 +676,8 @@ mod tests {
         let weth = token_with_decimals(0x01, "WETH", 18);
         let usdc = token_with_decimals(0x02, "USDC", 6);
         let univ2 = UniswapV2State::new(
-            U256::from(5_000u64) * U256::from(10u64).pow(U256::from(18u64)),
-            U256::from(10_000_000u64) * U256::from(10u64).pow(U256::from(6u64)),
+            (U256::from(5_000u64) * U256::from(10u64).pow(U256::from(18u64))).to(),
+            (U256::from(10_000_000u64) * U256::from(10u64).pow(U256::from(6u64))).to(),
         );
         let (market, _) =
             setup_market_weighted_boxed(vec![("component", &weth, &usdc, Box::new(univ2))]);

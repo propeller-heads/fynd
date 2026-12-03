@@ -1308,7 +1308,7 @@ mod tests {
         let reserve_in = U256::from(human_reserve_in) * U256::from(10u64).pow(U256::from(dec_in));
         let reserve_out =
             U256::from(human_reserve_out) * U256::from(10u64).pow(U256::from(dec_out));
-        let univ2 = UniswapV2State::new(reserve_in, reserve_out);
+        let univ2 = UniswapV2State::new(reserve_in.to(), reserve_out.to());
 
         // Derive mock spot_price from UniV2's spot_price
         let univ2_spot = univ2
@@ -1357,7 +1357,9 @@ mod tests {
             "get_amount_out mismatch: mock={mock_out}, univ2={univ2_out}"
         );
 
-        // 3) get_limits: mock's sell_limit should be in the same order of magnitude as UniV2
+        // 3) get_limits: the pair takes any input until its reserve would pass uint112, so UniV2's
+        // sell_limit is that room, far above the mock's liquidity-sized limit. The mock must never
+        // allow more than the pair.
         let univ2_limits = univ2
             .get_limits(token_in.address.clone(), token_out.address.clone())
             .expect("UniV2 get_limits should succeed");
@@ -1375,13 +1377,9 @@ mod tests {
             .to_string()
             .parse()
             .unwrap();
-        if univ2_sell > 0.0 && mock_sell > 0.0 {
-            let sell_limit_ratio = mock_sell / univ2_sell;
-            assert!(
-                (0.1..=10.0).contains(&sell_limit_ratio),
-                "get_limits sell_limit order of magnitude mismatch: mock={mock_sell}, \
-                 univ2={univ2_sell}"
-            );
-        }
+        assert!(
+            mock_sell > 0.0 && mock_sell <= univ2_sell,
+            "get_limits sell_limit: mock={mock_sell} must be positive and at most univ2={univ2_sell}"
+        );
     }
 }
