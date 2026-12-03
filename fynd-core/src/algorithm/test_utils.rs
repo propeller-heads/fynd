@@ -1357,7 +1357,9 @@ mod tests {
             "get_amount_out mismatch: mock={mock_out}, univ2={univ2_out}"
         );
 
-        // 3) get_limits: mock's sell_limit should be in the same order of magnitude as UniV2
+        // 3) get_limits: mock's buy_limit should be in the same order of magnitude as UniV2. The
+        // sell limits are not comparable: UniV2's is the room left below uint112, not the pool's
+        // depth.
         let univ2_limits = univ2
             .get_limits(token_in.address.clone(), token_out.address.clone())
             .expect("UniV2 get_limits should succeed");
@@ -1365,22 +1367,22 @@ mod tests {
             .get_limits(token_in.address.clone(), token_out.address.clone())
             .expect("mock get_limits should succeed");
 
-        let univ2_sell: f64 = univ2_limits
-            .0
+        let univ2_buy: f64 = univ2_limits
+            .1
             .to_string()
             .parse()
             .unwrap();
-        let mock_sell: f64 = mock_limits
-            .0
+        let mock_buy: f64 = mock_limits
+            .1
             .to_string()
             .parse()
             .unwrap();
-        if univ2_sell > 0.0 && mock_sell > 0.0 {
-            let sell_limit_ratio = mock_sell / univ2_sell;
+        if univ2_buy > 0.0 && mock_buy > 0.0 {
+            let buy_limit_ratio = mock_buy / univ2_buy;
             assert!(
-                (0.1..=10.0).contains(&sell_limit_ratio),
-                "get_limits sell_limit order of magnitude mismatch: mock={mock_sell}, \
-                 univ2={univ2_sell}"
+                (0.1..=10.0).contains(&buy_limit_ratio),
+                "get_limits buy_limit order of magnitude mismatch: mock={mock_buy}, \
+                 univ2={univ2_buy}"
             );
         }
     }
