@@ -3,11 +3,12 @@
 
 ### Features
 
-* **encoding:** base min_amount_out on the hooked output ([affd464](https://github.com/propeller-heads/fynd/commit/affd4647ed0fad17fb0eed208ad70330b8543603))
+- Base `min_amount_out` on the hooked output, so the minimum now matches the slippage the client requested when a solution hook raises the expected amount out. The quote now fails if rebuilding the solution changes any field other than `min_amount_out`. ([affd464](https://github.com/propeller-heads/fynd/commit/affd4647ed0fad17fb0eed208ad70330b8543603))
 
 ### Bug Fixes
 
-* **deps:** bump tycho to 0.550.0 ([750afbd](https://github.com/propeller-heads/fynd/commit/750afbd977773855b60017f81cfcfc98e626f9b9))
+- Calculate `route_deviation_bps` from the route's own output when it is below `amount_out`, since the minimum no longer includes the hook's raise. ([affd464](https://github.com/propeller-heads/fynd/commit/affd4647ed0fad17fb0eed208ad70330b8543603))
+- Upgrade tycho to 0.550.0, which removes the git patch dependency. Aerodrome and Velodrome concentrated-liquidity pools are now quoted by simulation through the new Slipstreams fallback protocol, instead of as Uniswap V3. ([750afbd](https://github.com/propeller-heads/fynd/commit/750afbd977773855b60017f81cfcfc98e626f9b9))
 
 
 ## [0.129.5](https://github.com/propeller-heads/fynd/compare/0.129.4...0.129.5) (2026-12-01)
