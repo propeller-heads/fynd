@@ -1,4 +1,15 @@
 
+## [0.129.6](https://github.com/propeller-heads/fynd/compare/0.129.5...0.129.6) (2026-12-03)
+
+### Features
+
+* **encoding:** base min_amount_out on the hooked output ([affd464](https://github.com/propeller-heads/fynd/commit/affd4647ed0fad17fb0eed208ad70330b8543603))
+
+### Bug Fixes
+
+* **deps:** bump tycho to 0.550.0 ([750afbd](https://github.com/propeller-heads/fynd/commit/750afbd977773855b60017f81cfcfc98e626f9b9))
+
+
 ## [0.129.5](https://github.com/propeller-heads/fynd/compare/0.129.4...0.129.5) (2026-12-01)
 
 ### Bug Fixes
