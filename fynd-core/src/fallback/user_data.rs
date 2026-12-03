@@ -12,6 +12,7 @@
 //! | `curve` | `pool`, `pool_type`, `i`, `j` | `pool(20) ++ pool_type(1) ++ i(1) ++ j(1)` |
 //! | `fluid_v1` | `dex`, `zero2one` | `dex(20) ++ zero2one(1)` |
 //! | `aerodrome_v1` | `pool` | `pool(20)` |
+//! | `slipstreams` | `pool` | `pool(20)` |
 //!
 //! Swap direction on the Uniswap family and Aerodrome comes from the sort order of the swap's own
 //! tokens, so it is not carried here. Curve's coin indices and Fluid's `zero2one` are the pool's
@@ -96,6 +97,7 @@ pub(super) fn fallback_protocol(
             zero2one: component.tokens.first() == Some(token_in),
         }),
         FallbackProtocol::AerodromeV1 => Ok(FallbackSwapData::AerodromeV1 { pool }),
+        FallbackProtocol::Slipstreams => Ok(FallbackSwapData::Slipstreams { pool }),
     }
 }
 
