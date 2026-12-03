@@ -1772,8 +1772,8 @@ mod tests {
 
     fn v2_component(reserve_a: u128, reserve_b: u128) -> UniswapV2State {
         UniswapV2State::new(
-            U256::from(reserve_a) * U256::from(10u64).pow(U256::from(18u64)),
-            U256::from(reserve_b) * U256::from(10u64).pow(U256::from(18u64)),
+            (U256::from(reserve_a) * U256::from(10u64).pow(U256::from(18u64))).to(),
+            (U256::from(reserve_b) * U256::from(10u64).pow(U256::from(18u64))).to(),
         )
     }
 

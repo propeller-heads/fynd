@@ -28,10 +28,12 @@ pub(crate) fn deviation_bps(quote: &OrderQuote, simulated_amount_out: &BigUint) 
 
 /// How far a simulated amount sits from what the route alone promised after fees, in basis points.
 ///
-/// The baseline is `min_amount_received + max_slippage`, which a solution hook leaves as computed
-/// from the route's output. A hook's raise is paid only when its payer accepts it, so this figure
-/// reads a route that filled as quoted as no deviation whether or not the raise was paid. A paid
-/// raise reads as a gain. For an unhooked quote it equals [`deviation_bps`].
+/// A solution hook's raise is in `amount_out` and in the fee breakdown, but not in the route's
+/// swaps. When the route's output is below `amount_out`, the baseline is that output less the
+/// same share of fees; otherwise it is the baseline of [`deviation_bps`]. A hook's raise is paid
+/// only when its payer accepts it, so this figure reads a route that filled as quoted as no
+/// deviation whether or not the raise was paid. A paid raise reads as a gain. For an unhooked
+/// quote it equals [`deviation_bps`].
 ///
 /// Returns `None` in the same cases as [`deviation_bps`].
 pub(crate) fn route_deviation_bps(
@@ -39,8 +41,22 @@ pub(crate) fn route_deviation_bps(
     simulated_amount_out: &BigUint,
 ) -> Option<f64> {
     let fees = quote.fee_breakdown()?;
-    let quoted = fees.min_amount_received() + fees.max_slippage();
+    let amount_out = quote.amount_out();
+    let after_fees = amount_out
+        .checked_sub(&(fees.router_fee() + fees.client_fee()))
+        .unwrap_or_default();
+    let quoted = match route_output(quote) {
+        Some(route_output) if route_output < *amount_out => route_output * &after_fees / amount_out,
+        _ => after_fees,
+    };
     deviation_from(&quoted, simulated_amount_out)
+}
+
+/// What the quote's route delivers in its output token, the token its last swap ends in.
+fn route_output(quote: &OrderQuote) -> Option<BigUint> {
+    let route = quote.route()?;
+    let token_out = route.swaps().last()?.token_out();
+    Some(route.amount_out(token_out))
 }
 
 /// The deviation of `simulated` from `quoted`, in basis points, or `None` when `quoted` is zero or
@@ -161,47 +177,52 @@ mod tests {
         assert_eq!(deviation_bps(&quote, &BigUint::from(1_000u64)), None);
     }
 
-    /// A route quoted at 1,000,000 after fees, which a solution hook raised by 50,000. The fees on
-    /// the raised amount are 1,500 above those on the route's output.
+    /// A route whose swaps output 990, which a solution hook raised to 1,000. The encoder computes
+    /// the fees and the floor on the raised amount: 10 in fees leaves 990, of which 1% is slippage.
     fn raised_quote() -> OrderQuote {
-        let mut quote = quote_with_fees(1_000_000);
-        let unhooked_fees = quote
-            .fee_breakdown()
-            .expect("the quote carries fees")
-            .clone();
-        quote.set_amount_out(quote.amount_out() + 50_000u64);
+        use crate::simulation::pamm_overrides::fixtures::{pool_swap, route};
+
+        let mut quote = quote_without_fees().with_route(route(vec![pool_swap("0x01")]));
+        quote.set_amount_out(BigUint::from(1_000u64));
         quote.set_fee_breakdown(crate::FeeBreakdown::new(
-            unhooked_fees.router_fee() + 1_000u64,
-            unhooked_fees.client_fee() + 500u64,
-            unhooked_fees.max_slippage().clone(),
-            unhooked_fees
-                .min_amount_received()
-                .clone(),
+            BigUint::from(6u64),
+            BigUint::from(4u64),
+            BigUint::from(9u64),
+            BigUint::from(981u64),
         ));
         quote
     }
 
-    /// A solution hook raises `amount_out` and the fees on it, and keeps `min_amount_received`
-    /// computed from the route's output. A simulation that pays the raised amount less fees has no
-    /// deviation.
+    /// A simulation that pays the raised amount less fees has no deviation.
     #[test]
     fn test_deviation_bps_raised_quote() {
-        let deviation = deviation_bps(&raised_quote(), &BigUint::from(1_048_500u64))
+        let deviation = deviation_bps(&raised_quote(), &BigUint::from(990u64))
             .expect("a quote carrying fees has a baseline");
 
         assert!(deviation.abs() < 1e-9, "got {deviation}");
     }
 
-    /// The route baseline leaves out the hook's raise: an unpaid raise reads as no deviation, and
-    /// a paid one as a gain.
+    /// The route baseline is the route's 990 less the same 1% share of fees, 980: an unpaid raise
+    /// reads as no deviation, and a paid one as a gain.
     #[rstest::rstest]
-    #[case::raise_unpaid(1_000_000, 0.0)]
-    #[case::raise_paid(1_048_500, 485.0)]
+    #[case::raise_unpaid(980, 0.0)]
+    #[case::raise_paid(990, 10.0 / 980.0 * 10_000.0)]
     fn test_route_deviation_bps_raised_quote(#[case] simulated: u64, #[case] expected: f64) {
         let deviation = route_deviation_bps(&raised_quote(), &BigUint::from(simulated))
             .expect("a quote carrying fees has a baseline");
 
         assert!((deviation - expected).abs() < 1e-9, "got {deviation}");
+    }
+
+    /// A quote below its route's output, as an exclusive route commits to, carries no raise: the
+    /// route baseline is the quote's own.
+    #[test]
+    fn test_route_deviation_bps_quote_below_its_route() {
+        let mut quote = raised_quote();
+        quote.set_amount_out(BigUint::from(900u64));
+        let simulated = BigUint::from(885u64);
+
+        assert_eq!(route_deviation_bps(&quote, &simulated), deviation_bps(&quote, &simulated));
     }
 
     #[test]
