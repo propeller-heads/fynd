@@ -670,14 +670,14 @@ mod tests {
     #[tokio::test]
     async fn test_compute_native_pool_target_price() {
         // UniswapV2 answers `PoolTargetPrice` itself, for both directions.
-        use alloy::primitives::U256;
+        use alloy::primitives::aliases::U112;
         use tycho_simulation::evm::protocol::uniswap_v2::state::UniswapV2State;
 
         let weth = token_with_decimals(0x01, "WETH", 18);
         let usdc = token_with_decimals(0x02, "USDC", 6);
         let univ2 = UniswapV2State::new(
-            U256::from(5_000u64) * U256::from(10u64).pow(U256::from(18u64)),
-            U256::from(10_000_000u64) * U256::from(10u64).pow(U256::from(6u64)),
+            U112::from(5_000u64) * U112::from(10u64).pow(U112::from(18u64)),
+            U112::from(10_000_000u64) * U112::from(10u64).pow(U112::from(6u64)),
         );
         let (market, _) =
             setup_market_weighted_boxed(vec![("component", &weth, &usdc, Box::new(univ2))]);

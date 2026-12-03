@@ -1728,7 +1728,7 @@ fn rank_found_candidate_paths<'a, W>(
 mod tests {
     use std::time::Duration;
 
-    use alloy::primitives::U256;
+    use alloy::primitives::aliases::U112;
     use num_bigint::BigUint;
     use num_traits::ToPrimitive;
     use tycho_simulation::{
@@ -1772,8 +1772,8 @@ mod tests {
 
     fn v2_component(reserve_a: u128, reserve_b: u128) -> UniswapV2State {
         UniswapV2State::new(
-            U256::from(reserve_a) * U256::from(10u64).pow(U256::from(18u64)),
-            U256::from(reserve_b) * U256::from(10u64).pow(U256::from(18u64)),
+            U112::from(reserve_a) * U112::from(10u64).pow(U112::from(18u64)),
+            U112::from(reserve_b) * U112::from(10u64).pow(U112::from(18u64)),
         )
     }
 

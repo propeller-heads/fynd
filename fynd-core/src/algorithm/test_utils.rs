@@ -1299,15 +1299,15 @@ mod tests {
         #[case] human_reserve_in: u64,
         #[case] human_reserve_out: u64,
     ) {
-        use alloy::primitives::U256;
+        use alloy::primitives::aliases::U112;
         use tycho_simulation::evm::protocol::uniswap_v2::state::UniswapV2State;
 
         let token_in = token_with_decimals(0x01, "IN", dec_in);
         let token_out = token_with_decimals(0x02, "OUT", dec_out);
 
-        let reserve_in = U256::from(human_reserve_in) * U256::from(10u64).pow(U256::from(dec_in));
+        let reserve_in = U112::from(human_reserve_in) * U112::from(10u64).pow(U112::from(dec_in));
         let reserve_out =
-            U256::from(human_reserve_out) * U256::from(10u64).pow(U256::from(dec_out));
+            U112::from(human_reserve_out) * U112::from(10u64).pow(U112::from(dec_out));
         let univ2 = UniswapV2State::new(reserve_in, reserve_out);
 
         // Derive mock spot_price from UniV2's spot_price

@@ -4295,7 +4295,7 @@ mod tests {
     /// committed route output.
     #[test]
     fn test_pin_commitment_thin_pool_after_exclusive_leg() {
-        use alloy::primitives::U256;
+        use alloy::primitives::aliases::U112;
         use tycho_simulation::{
             evm::protocol::uniswap_v2::state::UniswapV2State,
             tycho_common::simulation::protocol_sim::ProtocolSim,
@@ -4305,7 +4305,7 @@ mod tests {
 
         let leg_token = token_with_decimals(0x02, "MID", 18);
         let output_token = token_with_decimals(0x03, "OUT", 18);
-        let thin_pool = UniswapV2State::new(U256::from(2_000_000u64), U256::from(2_000_000u64));
+        let thin_pool = UniswapV2State::new(U112::from(2_000_000u64), U112::from(2_000_000u64));
         let leg_amount_out = BigUint::from(1_000_000u64);
         let route_amount_out = thin_pool
             .get_amount_out(leg_amount_out.clone(), &leg_token, &output_token)
@@ -4340,7 +4340,7 @@ mod tests {
     /// user at least the committed route output.
     #[test]
     fn test_pin_commitment_thin_pool_between_exclusive_legs() {
-        use alloy::primitives::U256;
+        use alloy::primitives::aliases::U112;
         use tycho_simulation::{
             evm::protocol::uniswap_v2::state::UniswapV2State,
             tycho_common::simulation::protocol_sim::ProtocolSim,
@@ -4350,7 +4350,7 @@ mod tests {
 
         let first_leg_token = token_with_decimals(0x02, "MID", 18);
         let second_leg_token = token_with_decimals(0x03, "MID2", 18);
-        let thin_pool = UniswapV2State::new(U256::from(2_000_000u64), U256::from(2_000_000u64));
+        let thin_pool = UniswapV2State::new(U112::from(2_000_000u64), U112::from(2_000_000u64));
         let first_leg_amount_out = 1_000_000u64;
         let pool_amount_out = thin_pool
             .get_amount_out(
