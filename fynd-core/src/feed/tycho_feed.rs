@@ -24,7 +24,7 @@ use tycho_simulation::{
     },
     protocol::models::{ProtocolComponent, Update},
     tycho_client::feed::component_tracker::ComponentFilter,
-    tycho_common::{simulation::protocol_sim::ProtocolSim, traits::TxDeltaIndexer},
+    tycho_common::{models::Chain, simulation::protocol_sim::ProtocolSim, traits::TxDeltaIndexer},
     utils::load_all_tokens,
 };
 
@@ -61,6 +61,14 @@ pub(crate) struct TychoFeed {
 fn fynd_client_metadata() -> [(&'static str, &'static str); 1] {
     [("fynd_version", env!("CARGO_PKG_VERSION"))]
 }
+
+/// Blocks a Tycho synchronizer may miss on Ethereum before Tycho marks it `Stale`.
+///
+/// Tycho holds each round up to 48 s for a `Delayed` synchronizer, so one stalled extractor slows
+/// the whole feed to one block per 48 s. With Tycho's default of 50 blocks (600 s), the data
+/// stays older than the 60 s that the RPC health check accepts for most of that time. 3 blocks
+/// (36 s) is shorter than one round, so the synchronizer is `Stale` after two rounds, about 96 s.
+const ETHEREUM_MAX_MISSED_BLOCKS: u64 = 3;
 
 /// Yields the next update from the pAMM price level stream, pending forever when none is
 /// configured.
@@ -162,11 +170,14 @@ impl TychoFeed {
         self.event_tx.clone()
     }
 
-    /// Creates a Tycho stream builder with the configured per-subscription delta buffer.
-    /// Keeping this construction in one place ensures normal, pending, and step-controlled feeds
-    /// use the same setting.
+    /// Creates a Tycho stream builder with the configured per-subscription delta buffer, and on
+    /// Ethereum with [`ETHEREUM_MAX_MISSED_BLOCKS`]. Keeping this construction in one place
+    /// ensures normal, pending, and step-controlled feeds use the same settings.
     fn protocol_stream_builder(&self) -> ProtocolStreamBuilder {
-        let builder = ProtocolStreamBuilder::new(&self.config.tycho_url, self.config.chain);
+        let mut builder = ProtocolStreamBuilder::new(&self.config.tycho_url, self.config.chain);
+        if self.config.chain == Chain::Ethereum {
+            builder = builder.max_missed_blocks(ETHEREUM_MAX_MISSED_BLOCKS);
+        }
         match self.config.subscription_buffer_size {
             Some(size) => builder.subscription_buffer_size(size),
             None => builder,
