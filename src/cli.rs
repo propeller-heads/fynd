@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZeroU64, path::PathBuf};
 
 use clap::Parser;
 use fynd_rpc::config::defaults;
@@ -153,6 +153,12 @@ pub struct ServeArgs {
     /// still be retried on the next candidate (0 = no retries)
     #[arg(long, default_value_t = defaults::ENCODING_RETRY_BUDGET.as_millis() as u64)]
     pub encoding_retry_budget_ms: u64,
+
+    /// Largest gas estimate a quote may be served with: every request's `max_gas` is capped at it,
+    /// so a route that cannot fit in one transaction is never returned. Set it to the chain's
+    /// per-transaction gas limit plus a margin, since gas estimates are rough. No cap when unset
+    #[arg(long, env)]
+    pub max_transaction_gas: Option<NonZeroU64>,
 
     /// Path to worker pools TOML config file
     #[arg(short, long, env, default_value = "worker_pools.toml")]

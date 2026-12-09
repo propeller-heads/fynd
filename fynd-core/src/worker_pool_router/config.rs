@@ -1,6 +1,6 @@
 //! Configuration for the WorkerPoolRouter.
 
-use std::time::Duration;
+use std::{num::NonZeroU64, time::Duration};
 
 use crate::solver::defaults;
 
@@ -22,6 +22,9 @@ pub struct WorkerPoolRouterConfig {
     /// How long encoding retries may take, counted from when the best candidates were encoded.
     /// `Duration::ZERO` turns retrying off.
     encoding_retry_budget: Duration,
+    /// The largest gas estimate a quote may be served with, applied as each request's `max_gas`
+    /// when the request sets none or a higher one. `None` caps nothing.
+    max_transaction_gas: Option<NonZeroU64>,
 }
 
 impl Default for WorkerPoolRouterConfig {
@@ -30,6 +33,7 @@ impl Default for WorkerPoolRouterConfig {
             default_timeout: Duration::from_millis(1000),
             min_responses: 1, // Return as soon as one solver responds
             encoding_retry_budget: defaults::ENCODING_RETRY_BUDGET,
+            max_transaction_gas: None,
         }
     }
 }
@@ -50,6 +54,11 @@ impl WorkerPoolRouterConfig {
         self.encoding_retry_budget
     }
 
+    /// Returns the largest gas estimate a quote may be served with, if any.
+    pub fn max_transaction_gas(&self) -> Option<NonZeroU64> {
+        self.max_transaction_gas
+    }
+
     /// Creates a new config with the specified timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.default_timeout = timeout;
@@ -65,6 +74,14 @@ impl WorkerPoolRouterConfig {
     /// Sets how long encoding retries may take.
     pub fn with_encoding_retry_budget(mut self, budget: Duration) -> Self {
         self.encoding_retry_budget = budget;
+        self
+    }
+
+    /// Caps every request's `max_gas` at `max_transaction_gas`, so no quote is served with a gas
+    /// estimate above it: the chain's per-transaction gas limit plus a margin, since gas estimates
+    /// are rough. A request with a lower `max_gas` keeps its own.
+    pub fn with_max_transaction_gas(mut self, max_transaction_gas: NonZeroU64) -> Self {
+        self.max_transaction_gas = Some(max_transaction_gas);
         self
     }
 }

@@ -10,7 +10,7 @@
 //!     .algorithm("most_liquid")
 //!     .build()?;
 //! ```
-use std::{future::Future, str::FromStr, sync::Arc, time::Duration};
+use std::{future::Future, num::NonZeroU64, str::FromStr, sync::Arc, time::Duration};
 
 use num_cpus;
 use rustc_hash::FxHashSet;
@@ -596,6 +596,7 @@ pub struct FyndBuilder {
     router_timeout: Duration,
     router_min_responses: usize,
     encoding_retry_budget: Duration,
+    max_transaction_gas: Option<NonZeroU64>,
     encoder: Option<Encoder>,
     calldata_watermark: Option<Vec<u8>>,
     jit_router_address: Option<Bytes>,
@@ -646,6 +647,7 @@ impl FyndBuilder {
             router_timeout: DEFAULT_ROUTER_TIMEOUT,
             router_min_responses: defaults::ROUTER_MIN_RESPONSES,
             encoding_retry_budget: defaults::ENCODING_RETRY_BUDGET,
+            max_transaction_gas: None,
             encoder: None,
             calldata_watermark: None,
             jit_router_address: None,
@@ -870,6 +872,14 @@ impl FyndBuilder {
     /// encoded (default: 5ms). `Duration::ZERO` turns retrying off.
     pub fn encoding_retry_budget(mut self, budget: Duration) -> Self {
         self.encoding_retry_budget = budget;
+        self
+    }
+
+    /// Caps every request's `max_gas` at `max_transaction_gas`, so no quote is served with a gas
+    /// estimate above it. Set it to the chain's per-transaction gas limit plus a margin, since gas
+    /// estimates are rough. No cap by default.
+    pub fn max_transaction_gas(mut self, max_transaction_gas: NonZeroU64) -> Self {
+        self.max_transaction_gas = Some(max_transaction_gas);
         self
     }
 
@@ -1376,10 +1386,13 @@ impl FyndBuilder {
 
         // Only start price providers when the guard is enabled.
         // When disabled, per-request attempts to enable the guard return an error.
-        let router_config = WorkerPoolRouterConfig::default()
+        let mut router_config = WorkerPoolRouterConfig::default()
             .with_timeout(self.router_timeout)
             .with_min_responses(self.router_min_responses)
             .with_encoding_retry_budget(self.encoding_retry_budget);
+        if let Some(max_transaction_gas) = self.max_transaction_gas {
+            router_config = router_config.with_max_transaction_gas(max_transaction_gas);
+        }
         let mut router = WorkerPoolRouter::new(solver_pool_handles, router_config, encoder)
             .with_derived_data(Arc::clone(&stores.derived_data));
         if let Some(simulator) = quote_simulator {

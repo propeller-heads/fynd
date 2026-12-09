@@ -27,6 +27,7 @@ mod instrumentation;
 mod log_capture;
 
 use std::{
+    borrow::Cow,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -552,6 +553,29 @@ impl WorkerPoolRouter {
         self.solver_pools.len()
     }
 
+    /// `request` with its `max_gas` lowered to the config's `max_transaction_gas`, so a route
+    /// estimated above the chain's limit is dropped, and reported, like one above the request's
+    /// own `max_gas`. A request with no `max_gas` gets the cap; one with a lower `max_gas` keeps
+    /// its own.
+    fn cap_max_gas<'a>(&self, request: &'a QuoteRequest) -> Cow<'a, QuoteRequest> {
+        let Some(max_transaction_gas) = self.config.max_transaction_gas() else {
+            return Cow::Borrowed(request);
+        };
+        let max_transaction_gas = BigUint::from(max_transaction_gas.get());
+        if request
+            .options()
+            .max_gas()
+            .is_some_and(|max_gas| *max_gas <= max_transaction_gas)
+        {
+            return Cow::Borrowed(request);
+        }
+        let options = request
+            .options()
+            .clone()
+            .with_max_gas(max_transaction_gas);
+        Cow::Owned(request.clone().with_options(options))
+    }
+
     /// Fans the request out to its worker pools and returns every order's ranked candidates.
     ///
     /// Performs everything [`Self::quote`] does except encoding and final assembly: allocation,
@@ -566,6 +590,8 @@ impl WorkerPoolRouter {
         request: &QuoteRequest,
         access: ExclusiveAccess,
     ) -> Result<RankedQuotes, SolveError> {
+        let request = self.cap_max_gas(request);
+        let request = request.as_ref();
         let start = Instant::now();
         let deadline = start + self.effective_timeout(request.options());
         let min_responses = request

@@ -323,7 +323,8 @@ pub struct QuoteOptions {
     /// Values exceeding the number of active solver pools are clamped internally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     min_responses: Option<usize>,
-    /// Maximum gas cost allowed for a solution. Quotes exceeding this are filtered out.
+    /// Maximum gas, in gas units, a solution's gas estimate may have. Quotes estimated above it
+    /// are filtered out. The router may lower it to its `max_transaction_gas`.
     #[serde_as(as = "Option<DisplayFromStr>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_gas: Option<BigUint>,
@@ -363,7 +364,7 @@ impl QuoteOptions {
         self
     }
 
-    /// Sets the maximum gas cost allowed for a solution.
+    /// Sets the maximum gas, in gas units, a solution's gas estimate may have.
     pub fn with_max_gas(mut self, gas: BigUint) -> Self {
         self.max_gas = Some(gas);
         self
@@ -411,7 +412,8 @@ impl QuoteOptions {
         self.min_responses
     }
 
-    /// Returns the maximum gas cost constraint.
+    /// Returns the maximum gas, in gas units, a solution's gas estimate may have: compared with the
+    /// route's gas estimate, not with its cost.
     #[must_use]
     pub fn max_gas(&self) -> Option<&BigUint> {
         self.max_gas.as_ref()
