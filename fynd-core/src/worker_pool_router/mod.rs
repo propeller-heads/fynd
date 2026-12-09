@@ -3057,21 +3057,36 @@ mod tests {
     }
 
     /// The router's `max_transaction_gas` caps each request's `max_gas`: of a quote at 300k gas
-    /// netting 950 and one at 100k netting 800, the cap decides which may win, a lower request
-    /// `max_gas` still applies, and an order with every quote over the limit reports
-    /// `MaxGasExceeded`.
+    /// netting 950 and one at 100k netting 800, the cap decides which may win, and a lower request
+    /// `max_gas` still applies. An order with every quote over the limit reports which limit it
+    /// was: `MaxTransactionGasExceeded` for the cap, `MaxGasExceeded` for the request's own.
     #[rstest]
-    #[case::no_cap(None, None, Some(950))]
-    #[case::cap_drops_the_heavier_route(Some(200_000), None, Some(800))]
-    #[case::route_at_the_cap(Some(300_000), None, Some(950))]
-    #[case::cap_below_request_max_gas(Some(200_000), Some(500_000), Some(800))]
-    #[case::request_max_gas_below_cap(Some(250_000), Some(150_000), Some(800))]
-    #[case::every_route_over_the_cap(Some(50_000), None, None)]
+    #[case::no_cap(None, None, Ok(950))]
+    #[case::cap_drops_the_heavier_route(Some(200_000), None, Ok(800))]
+    #[case::route_at_the_cap(Some(300_000), None, Ok(950))]
+    #[case::cap_below_request_max_gas(Some(200_000), Some(500_000), Ok(800))]
+    #[case::request_max_gas_below_cap(Some(250_000), Some(150_000), Ok(800))]
+    #[case::every_route_over_the_cap(Some(50_000), None, Err("max_transaction_gas_exceeded"))]
+    #[case::every_route_over_the_cap_below_request_max_gas(
+        Some(50_000),
+        Some(500_000),
+        Err("max_transaction_gas_exceeded")
+    )]
+    #[case::every_route_over_request_max_gas_below_cap(
+        Some(250_000),
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
+    #[case::every_route_over_request_max_gas_without_cap(
+        None,
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
     #[tokio::test]
     async fn test_max_transaction_gas(
         #[case] max_transaction_gas: Option<u64>,
         #[case] request_max_gas: Option<u64>,
-        #[case] expected_amount_out_net_gas: Option<u64>,
+        #[case] expected: Result<u64, &str>,
     ) {
         let (heavy_pool, heavy_worker) = create_mock_worker_pool(
             "heavy",
@@ -3101,17 +3116,18 @@ mod tests {
             .expect("quote");
 
         let order = &quote.orders()[0];
-        match expected_amount_out_net_gas {
-            Some(amount_out_net_gas) => {
+        match expected {
+            Ok(amount_out_net_gas) => {
                 assert_eq!(order.status(), QuoteStatus::Success);
                 assert_eq!(*order.amount_out_net_gas(), BigUint::from(amount_out_net_gas));
             }
-            None => {
+            Err(cause) => {
                 assert_eq!(order.status(), QuoteStatus::NoRouteFound);
-                assert!(
-                    matches!(order.no_route_cause(), Some(SolveError::MaxGasExceeded)),
-                    "{:?}",
-                    order.no_route_cause()
+                assert_eq!(
+                    order
+                        .no_route_cause()
+                        .map(SolveError::label),
+                    Some(cause)
                 );
             }
         }
