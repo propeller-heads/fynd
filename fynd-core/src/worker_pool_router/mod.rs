@@ -1758,9 +1758,12 @@ fn derive_strategy(quote: &OrderQuote) -> Strategy {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
+    use std::{
+        num::NonZeroU64,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
     };
 
     use rstest::rstest;
@@ -1907,6 +1910,15 @@ mod tests {
     }
 
     fn make_single_quote_on(protocol: &str, amount_out_net_gas: u64) -> SingleOrderQuote {
+        make_single_quote_with_gas(protocol, amount_out_net_gas, 100_000)
+    }
+
+    /// A one-swap quote on `protocol` netting `amount_out_net_gas`, estimated at `gas_estimate`.
+    fn make_single_quote_with_gas(
+        protocol: &str,
+        amount_out_net_gas: u64,
+        gas_estimate: u64,
+    ) -> SingleOrderQuote {
         let make_token = |addr: Address| Token {
             address: addr,
             symbol: "T".to_string(),
@@ -1943,7 +1955,7 @@ mod tests {
             QuoteStatus::Success,
             BigUint::from(1000u64),
             BigUint::from(990u64),
-            BigUint::from(100_000u64),
+            BigUint::from(gas_estimate),
             BigUint::from(amount_out_net_gas),
             BlockInfo::new(1, "0x123".to_string(), 1000),
             "test".to_string(),
@@ -3026,6 +3038,70 @@ mod tests {
         } else {
             assert_eq!(result[0].status(), QuoteStatus::NoRouteFound);
         }
+    }
+
+    /// The router's `max_transaction_gas` caps each request's `max_gas`: of a quote at 300k gas
+    /// netting 950 and one at 100k netting 800, the cap decides which may win, a lower request
+    /// `max_gas` still applies, and an order with every quote over the limit reports
+    /// `MaxGasExceeded`.
+    #[rstest]
+    #[case::no_cap(None, None, Some(950))]
+    #[case::cap_drops_the_heavier_route(Some(200_000), None, Some(800))]
+    #[case::route_at_the_cap(Some(300_000), None, Some(950))]
+    #[case::cap_below_request_max_gas(Some(200_000), Some(500_000), Some(800))]
+    #[case::request_max_gas_below_cap(Some(250_000), Some(150_000), Some(800))]
+    #[case::every_route_over_the_cap(Some(50_000), None, None)]
+    #[tokio::test]
+    async fn test_max_transaction_gas(
+        #[case] max_transaction_gas: Option<u64>,
+        #[case] request_max_gas: Option<u64>,
+        #[case] expected_amount_out_net_gas: Option<u64>,
+    ) {
+        let (heavy_pool, heavy_worker) = create_mock_worker_pool(
+            "heavy",
+            Ok(make_single_quote_with_gas("uniswap_v2", 950, 300_000)),
+            0,
+        );
+        let (light_pool, light_worker) = create_mock_worker_pool(
+            "light",
+            Ok(make_single_quote_with_gas("uniswap_v2", 800, 100_000)),
+            0,
+        );
+        let mut config = WorkerPoolRouterConfig::default().with_min_responses(2);
+        if let Some(max_transaction_gas) = max_transaction_gas {
+            let max_transaction_gas = NonZeroU64::new(max_transaction_gas).expect("not zero");
+            config = config.with_max_transaction_gas(max_transaction_gas);
+        }
+        let worker_router =
+            WorkerPoolRouter::new(vec![heavy_pool, light_pool], config, default_encoder());
+        let mut options = QuoteOptions::default();
+        if let Some(max_gas) = request_max_gas {
+            options = options.with_max_gas(BigUint::from(max_gas));
+        }
+
+        let quote = worker_router
+            .quote(QuoteRequest::new(vec![make_order()], options), ExclusiveAccess::Denied)
+            .await
+            .expect("quote");
+
+        let order = &quote.orders()[0];
+        match expected_amount_out_net_gas {
+            Some(amount_out_net_gas) => {
+                assert_eq!(order.status(), QuoteStatus::Success);
+                assert_eq!(*order.amount_out_net_gas(), BigUint::from(amount_out_net_gas));
+            }
+            None => {
+                assert_eq!(order.status(), QuoteStatus::NoRouteFound);
+                assert!(
+                    matches!(order.no_route_cause(), Some(SolveError::MaxGasExceeded)),
+                    "{:?}",
+                    order.no_route_cause()
+                );
+            }
+        }
+        drop(worker_router);
+        heavy_worker.abort();
+        light_worker.abort();
     }
 
     #[tokio::test]

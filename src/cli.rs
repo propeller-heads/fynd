@@ -350,6 +350,7 @@ mod cli_tests {
         assert_eq!(args.worker_router_timeout_ms, 100);
         assert_eq!(args.worker_router_min_responses, 0);
         assert_eq!(args.encoding_retry_budget_ms, 5);
+        assert_eq!(args.max_transaction_gas, None);
         assert_eq!(args.blocklist_config, None);
         assert_eq!(args.hosted_swagger_url, None);
         assert_eq!(args.collector_url, None);
@@ -385,6 +386,19 @@ mod cli_tests {
 
         std::env::remove_var("MAX_SYNC_LAG_SECS");
         assert_eq!(args.max_sync_lag_secs, 30);
+    }
+
+    /// `--max-transaction-gas` takes a gas amount above 0; 0 is refused.
+    #[test]
+    fn test_parses_max_transaction_gas() {
+        let cli = Cli::try_parse_from(vec!["fynd", "serve", "--max-transaction-gas", "40000000"])
+            .expect("parse errored");
+        let Commands::Serve(args) = cli.command else {
+            panic!("expected Serve command");
+        };
+
+        assert_eq!(args.max_transaction_gas, NonZeroU64::new(40_000_000));
+        assert!(Cli::try_parse_from(vec!["fynd", "serve", "--max-transaction-gas", "0"]).is_err());
     }
 
     #[test]
