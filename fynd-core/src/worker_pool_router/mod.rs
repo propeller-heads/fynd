@@ -554,9 +554,9 @@ impl WorkerPoolRouter {
     }
 
     /// `request` with its `max_gas` lowered to the config's `max_transaction_gas`, so a route
-    /// estimated above the chain's limit is dropped, and reported, like one above the request's
-    /// own `max_gas`. A request with no `max_gas` gets the cap; one with a lower `max_gas` keeps
-    /// its own.
+    /// estimated above the chain's limit is dropped like one above the request's own `max_gas`
+    /// (reported apart, see [`Self::max_gas_exceeded`]). A request with no `max_gas` gets the cap;
+    /// one with a lower `max_gas` keeps its own.
     fn cap_max_gas<'a>(&self, request: &'a QuoteRequest) -> Cow<'a, QuoteRequest> {
         let Some(max_transaction_gas) = self.config.max_transaction_gas() else {
             return Cow::Borrowed(request);
@@ -574,6 +574,20 @@ impl WorkerPoolRouter {
             .clone()
             .with_max_gas(max_transaction_gas);
         Cow::Owned(request.clone().with_options(options))
+    }
+
+    /// The error for an order whose every quote is over `options`' `max_gas`: the chain's limit,
+    /// not the client's, when that `max_gas` is the one [`Self::cap_max_gas`] set.
+    fn max_gas_exceeded(&self, options: &QuoteOptions) -> SolveError {
+        let capped = self
+            .config
+            .max_transaction_gas()
+            .is_some_and(|cap| options.max_gas() == Some(&BigUint::from(cap.get())));
+        if capped {
+            SolveError::MaxTransactionGasExceeded
+        } else {
+            SolveError::MaxGasExceeded
+        }
     }
 
     /// Fans the request out to its worker pools and returns every order's ranked candidates.
@@ -1099,7 +1113,7 @@ impl WorkerPoolRouter {
                     .max_gas()
                     .is_some_and(|max| pq.quote.gas_estimate() > max)
             });
-            let max_gas_cause = over_max_gas.then_some(SolveError::MaxGasExceeded);
+            let max_gas_cause = over_max_gas.then(|| self.max_gas_exceeded(options));
             let causes = responses
                 .quotes
                 .iter()
@@ -1626,7 +1640,9 @@ fn cause_tier(error: &SolveError) -> u8 {
         // A rejected route says the market had a route and this deployment could not price it,
         // which is more specific than "no path" and worth surfacing over it.
         SolveError::RouteRejected { .. } => 1,
-        SolveError::InsufficientLiquidity { .. } | SolveError::MaxGasExceeded => 2,
+        SolveError::InsufficientLiquidity { .. } |
+        SolveError::MaxGasExceeded |
+        SolveError::MaxTransactionGasExceeded => 2,
         SolveError::MissingData(_) |
         SolveError::MarketDataStale { .. } |
         SolveError::ComputationFailed(_) |
