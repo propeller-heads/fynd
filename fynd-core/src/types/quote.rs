@@ -82,6 +82,17 @@ impl QuoteRequest {
         self.options = options;
         self
     }
+
+    /// Rewrites every order with [`Order::into_routable`] for `chain`.
+    #[must_use]
+    pub fn into_routable(mut self, chain: &Chain) -> Self {
+        self.orders = self
+            .orders
+            .into_iter()
+            .map(|order| order.into_routable(chain))
+            .collect();
+        self
+    }
 }
 
 /// What a caller names to keep out of a route (pools, protocol systems and tokens) and the tokens
@@ -1194,7 +1205,8 @@ impl Order {
     }
 
     /// Names the chain's routable token instead of its native token, on a chain where the two
-    /// share one balance, such as Arc's native USDC and its ERC-20 at `0x3600…`.
+    /// share one balance: Tycho's `NativeAsset::SharedBalance`, which only Arc is today (native
+    /// USDC and its ERC-20 at `0x3600…`).
     ///
     /// Pools trade the routable token, and the router pulls it with an approval, so the order is
     /// solved and encoded with it. A native sell amount is converted to the routable token's
