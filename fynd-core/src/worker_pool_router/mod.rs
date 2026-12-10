@@ -554,9 +554,9 @@ impl WorkerPoolRouter {
     }
 
     /// `request` with its `max_gas` lowered to the config's `max_transaction_gas`, so a route
-    /// estimated above the chain's limit is dropped like one above the request's own `max_gas`
-    /// (reported apart, see [`Self::max_gas_exceeded`]). A request with no `max_gas` gets the cap;
-    /// one with a lower `max_gas` keeps its own.
+    /// estimated above the chain's limit is dropped like one above the request's own `max_gas`.
+    /// A request with no `max_gas` gets the cap; one with a lower or equal `max_gas` keeps its
+    /// own. Returns `Cow::Owned` exactly when it lowered `max_gas`.
     fn cap_max_gas<'a>(&self, request: &'a QuoteRequest) -> Cow<'a, QuoteRequest> {
         let Some(max_transaction_gas) = self.config.max_transaction_gas() else {
             return Cow::Borrowed(request);
@@ -573,21 +573,7 @@ impl WorkerPoolRouter {
             .options()
             .clone()
             .with_max_gas(max_transaction_gas);
-        Cow::Owned(request.clone().with_options(options))
-    }
-
-    /// The error for an order whose every quote is over `options`' `max_gas`: the chain's limit,
-    /// not the client's, when that `max_gas` is the one [`Self::cap_max_gas`] set.
-    fn max_gas_exceeded(&self, options: &QuoteOptions) -> SolveError {
-        let capped = self
-            .config
-            .max_transaction_gas()
-            .is_some_and(|cap| options.max_gas() == Some(&BigUint::from(cap.get())));
-        if capped {
-            SolveError::MaxTransactionGasExceeded
-        } else {
-            SolveError::MaxGasExceeded
-        }
+        Cow::Owned(QuoteRequest::new(request.orders().to_vec(), options))
     }
 
     /// Fans the request out to its worker pools and returns every order's ranked candidates.
@@ -605,6 +591,7 @@ impl WorkerPoolRouter {
         access: ExclusiveAccess,
     ) -> Result<RankedQuotes, SolveError> {
         let request = self.cap_max_gas(request);
+        let max_gas_capped = matches!(request, Cow::Owned(_));
         let request = request.as_ref();
         let start = Instant::now();
         let deadline = start + self.effective_timeout(request.options());
@@ -726,6 +713,12 @@ impl WorkerPoolRouter {
                 } else {
                     self.rank_quotes(responses, request.options())
                 }
+            })
+            .map(|mut ranked| {
+                if max_gas_capped {
+                    blame_max_transaction_gas(&mut ranked);
+                }
+                ranked
             })
             .collect();
 
@@ -1113,7 +1106,7 @@ impl WorkerPoolRouter {
                     .max_gas()
                     .is_some_and(|max| pq.quote.gas_estimate() > max)
             });
-            let max_gas_cause = over_max_gas.then(|| self.max_gas_exceeded(options));
+            let max_gas_cause = over_max_gas.then_some(SolveError::MaxGasExceeded);
             let causes = responses
                 .quotes
                 .iter()
@@ -1622,6 +1615,16 @@ fn aggregate_no_route_cause(failed_solvers: &[(String, SolveError)]) -> Option<S
     )
 }
 
+/// Blames the router's `max_transaction_gas`, not the request's own `max_gas`, for an order whose
+/// every quote was over it. For a request whose `max_gas` the cap lowered.
+fn blame_max_transaction_gas(quotes: &mut [OrderQuote]) {
+    for quote in quotes {
+        if matches!(quote.no_route_cause(), Some(SolveError::MaxGasExceeded)) {
+            quote.set_no_route_cause(Some(SolveError::MaxTransactionGasExceeded));
+        }
+    }
+}
+
 fn lowest_tier_cause<'a>(causes: impl Iterator<Item = &'a SolveError>) -> Option<SolveError> {
     causes
         .min_by_key(|error| cause_tier(error))
@@ -1638,11 +1641,12 @@ fn cause_tier(error: &SolveError) -> u8 {
             NoPathReason::NoGraphPath => 3,
         },
         // A rejected route says the market had a route and this deployment could not price it,
-        // which is more specific than "no path" and worth surfacing over it.
-        SolveError::RouteRejected { .. } => 1,
-        SolveError::InsufficientLiquidity { .. } |
+        // which is more specific than "no path" and worth surfacing over it. A route over the gas
+        // limit was found too, and dropped as unusable.
+        SolveError::RouteRejected { .. } |
         SolveError::MaxGasExceeded |
-        SolveError::MaxTransactionGasExceeded => 2,
+        SolveError::MaxTransactionGasExceeded => 1,
+        SolveError::InsufficientLiquidity { .. } => 2,
         SolveError::MissingData(_) |
         SolveError::MarketDataStale { .. } |
         SolveError::ComputationFailed(_) |
