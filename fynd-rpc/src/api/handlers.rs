@@ -833,20 +833,20 @@ mod tests {
         const ARC_USDC: &str = "0x3600000000000000000000000000000000000000";
         const ARC_OTHER: &str = "0x1111111111111111111111111111111111111111";
 
-        /// On Arc, native USDC and the ERC-20 at `0x3600` are one balance, so swapping one for
-        /// the other is rejected in both directions.
+        /// On Arc, native USDC and the ERC-20 at `0x3600` are one token, so swapping one for the
+        /// other is rejected as the same token, in both directions.
         #[rstest]
         #[case::native_to_routable(ARC_NATIVE_USDC, ARC_USDC)]
         #[case::routable_to_native(ARC_USDC, ARC_NATIVE_USDC)]
-        fn test_validate_quote_request_rejects_same_asset_on_arc(
+        fn test_validate_quote_request_rejects_native_to_erc20_usdc_on_arc(
             #[case] token_in: &str,
             #[case] token_out: &str,
         ) {
             let request = dto_request(vec![dto_order_for(token_in, token_out, "1000000")]);
 
             match validate_quote_request(request, &Chain::Arc) {
-                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "SAME_ASSET"),
-                other => panic!("expected SAME_ASSET, got {other:?}"),
+                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "SAME_TOKENS"),
+                other => panic!("expected SAME_TOKENS, got {other:?}"),
             }
         }
 
