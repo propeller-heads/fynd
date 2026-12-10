@@ -8,6 +8,7 @@ use num_traits::ToPrimitive;
 use tracing::instrument;
 #[cfg(feature = "experimental")]
 use tracing::{debug, info, warn};
+use tycho_simulation::tycho_common::models::Chain;
 
 use super::{dto, ApiError, AppState, RouteConfigurator};
 #[cfg(feature = "experimental")]
@@ -82,7 +83,7 @@ pub async fn quote(
     http_request: HttpRequest,
 ) -> Result<HttpResponse, ApiError> {
     let access = exclusive_access::from_headers(http_request.headers());
-    let core_request = validate_quote_request(request.into_inner())?;
+    let core_request = validate_quote_request(request.into_inner(), &state.chain())?;
     let core_request =
         jit_router::apply(core_request, jit_router::from_headers(http_request.headers()));
     let request_record = RequestRecord::capture(&core_request, access);
@@ -117,29 +118,39 @@ pub async fn quote(
 
 /// Validates a wire-format quote request and converts it to the core type.
 ///
+/// On a chain whose native token shares one balance with a routable token (Arc's USDC), each
+/// order names the routable token instead of the native token; see
+/// [`fynd_core::Order::into_routable`].
+///
 /// Take a [`RequestRecord::capture`] of the returned request before solving it, so the outcome
 /// can be recorded with [`QuoteRecord::build`] and logged with [`log_quote_outcome`].
 ///
 /// # Errors
 ///
 /// [`ApiError::InvalidRequest`] naming the rule the request broke: no orders, an order that fails
-/// [`fynd_core::Order::validate`], encoding options that fail
-/// [`fynd_core::EncodingOptions::validate`], or a route filter that fails
+/// [`fynd_core::Order::into_routable`] or [`fynd_core::Order::validate`], encoding options that
+/// fail [`fynd_core::EncodingOptions::validate`], or a route filter that fails
 /// [`fynd_core::RouteConstraints::validate`]. [`ApiError::BadRequest`] when `priority_fee` does
 /// not fit in 64 bits.
 pub fn validate_quote_request(
     request: dto::QuoteRequest,
+    chain: &Chain,
 ) -> Result<fynd_core::QuoteRequest, ApiError> {
     if request.orders().is_empty() {
         return Err(RequestValidationError::NoOrders.into());
     }
     let core_request: fynd_core::QuoteRequest = request.into();
+    let mut orders = Vec::with_capacity(core_request.orders().len());
     for order in core_request.orders() {
-        if let Err(source) = order.validate() {
-            let order_id = order.id().to_string();
-            return Err(RequestValidationError::InvalidOrder { order_id, source }.into());
-        }
+        let order_id = order.id().to_string();
+        let order = order
+            .clone()
+            .into_routable(chain)
+            .and_then(|order| order.validate().map(|()| order))
+            .map_err(|source| RequestValidationError::InvalidOrder { order_id, source })?;
+        orders.push(order);
     }
+    let core_request = fynd_core::QuoteRequest::new(orders, core_request.options().clone());
     if let Some(encoding_options) = core_request
         .options()
         .encoding_options()
@@ -640,6 +651,7 @@ mod tests {
     mod quote_pipeline {
 
         use rstest::rstest;
+        use tycho_simulation::tycho_common::models::Chain;
 
         use crate::api::{dto, handlers::validate_quote_request, ApiError, RequestValidationError};
 
@@ -681,7 +693,7 @@ mod tests {
 
         /// The code the request is rejected with.
         fn rejection_code(request: dto::QuoteRequest) -> &'static str {
-            match validate_quote_request(request) {
+            match validate_quote_request(request, &Chain::Ethereum) {
                 Err(ApiError::InvalidRequest(err)) => err.code(),
                 other => panic!("expected an InvalidRequest rejection, got {other:?}"),
             }
@@ -715,7 +727,8 @@ mod tests {
                 .id()
                 .to_string();
 
-            let err = validate_quote_request(request).expect_err("the second order is invalid");
+            let err = validate_quote_request(request, &Chain::Ethereum)
+                .expect_err("the second order is invalid");
 
             let ApiError::InvalidRequest(RequestValidationError::InvalidOrder { order_id, .. }) =
                 err
@@ -777,7 +790,8 @@ mod tests {
             match rejection {
                 Some(code) => assert_eq!(rejection_code(request), code),
                 None => {
-                    validate_quote_request(request).expect("the route filter is satisfiable");
+                    validate_quote_request(request, &Chain::Ethereum)
+                        .expect("the route filter is satisfiable");
                 }
             }
         }
@@ -792,7 +806,7 @@ mod tests {
             }))
             .expect("valid request json");
 
-            match validate_quote_request(request) {
+            match validate_quote_request(request, &Chain::Ethereum) {
                 Ok(_) => assert!(ok, "{priority_fee} must be rejected"),
                 Err(ApiError::BadRequest(_)) => assert!(!ok, "{priority_fee} must be accepted"),
                 Err(other) => panic!("expected a BadRequest rejection, got {other:?}"),
@@ -812,14 +826,15 @@ mod tests {
                 }
             }));
 
-            validate_quote_request(request)
+            validate_quote_request(request, &Chain::Ethereum)
                 .expect("a fee of 100% and a slippage of 0.5% are valid");
         }
 
         #[test]
         fn test_validate_quote_request_converts_valid_orders() {
             let core_request =
-                validate_quote_request(dto_request(vec![dto_order()])).expect("valid");
+                validate_quote_request(dto_request(vec![dto_order()]), &Chain::Ethereum)
+                    .expect("valid");
             assert_eq!(core_request.orders().len(), 1);
         }
     }

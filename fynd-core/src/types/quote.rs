@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, DisplayFromStr};
 pub use tycho_execution::encoding::models::UserTransferType;
 use tycho_simulation::tycho_common::{
-    models::{protocol::ProtocolComponent, token::Token, Address},
+    models::{protocol::ProtocolComponent, token::Token, Address, Chain, NativeAsset},
     simulation::protocol_sim::ProtocolSim,
     Bytes,
 };
@@ -1192,6 +1192,43 @@ impl Order {
 
         Ok(())
     }
+
+    /// Names the chain's routable token instead of its native token, on a chain where the two
+    /// share one balance, such as Arc's native USDC and its ERC-20 at `0x3600…`.
+    ///
+    /// Pools trade the routable token, and the router pulls it with an approval, so the order is
+    /// solved and encoded with it. A native sell amount is converted to the routable token's
+    /// decimals, rounding down: the part below one routable unit stays with the sender. On every
+    /// other chain the order comes back unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`OrderValidationError::SameAsset`] when the order swaps the native token for the routable
+    /// token, or back: they are one balance, so there is nothing to swap.
+    pub fn into_routable(self, chain: &Chain) -> Result<Self, OrderValidationError> {
+        let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
+            return Ok(self);
+        };
+        let is_asset = |token: &Address| *token == native.address || *token == routable.address;
+        if self.token_in != self.token_out && is_asset(&self.token_in) && is_asset(&self.token_out)
+        {
+            return Err(OrderValidationError::SameAsset);
+        }
+        let mut order = self;
+        if order.token_in == native.address {
+            order.token_in = routable.address.clone();
+            order.amount = match order.side {
+                OrderSide::Sell => {
+                    order.amount * BigUint::from(10u8).pow(routable.decimals) /
+                        BigUint::from(10u8).pow(native.decimals)
+                }
+            };
+        }
+        if order.token_out == native.address {
+            order.token_out = routable.address.clone();
+        }
+        Ok(order)
+    }
 }
 
 /// Specifies the side of an order: sell (exact input) or buy (exact output).
@@ -1212,6 +1249,10 @@ pub enum OrderValidationError {
     /// `token_in` and `token_out` are the same address.
     #[error("token_in and token_out must be different")]
     SameTokens,
+    /// `token_in` and `token_out` are the native and the routable token of a chain where both
+    /// share one balance, so the order would swap an asset for itself.
+    #[error("token_in and token_out are one asset on this chain, so there is nothing to swap")]
+    SameAsset,
     /// The requested swap amount is zero.
     #[error("amount must be non-zero")]
     ZeroAmount,

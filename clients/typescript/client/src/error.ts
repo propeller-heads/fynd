@@ -8,6 +8,7 @@ export type ServerErrorCode =
   | 'NO_ORDERS'
   | 'TOO_MANY_ORDERS'
   | 'SAME_TOKENS'
+  | 'SAME_ASSET'
   | 'ZERO_AMOUNT'
   | 'INVALID_SLIPPAGE'
   | 'CLIENT_FEE_TOO_HIGH'
@@ -36,6 +37,7 @@ const KNOWN_SERVER_CODES = new Set([
   'NO_ORDERS',
   'TOO_MANY_ORDERS',
   'SAME_TOKENS',
+  'SAME_ASSET',
   'ZERO_AMOUNT',
   'INVALID_SLIPPAGE',
   'CLIENT_FEE_TOO_HIGH',
