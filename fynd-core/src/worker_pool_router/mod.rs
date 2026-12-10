@@ -3086,6 +3086,11 @@ mod tests {
         Some(50_000),
         Err("max_gas_exceeded")
     )]
+    #[case::every_route_over_request_max_gas_equal_to_cap(
+        Some(50_000),
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
     #[tokio::test]
     async fn test_max_transaction_gas(
         #[case] max_transaction_gas: Option<u64>,
@@ -3104,7 +3109,8 @@ mod tests {
         );
         let mut config = WorkerPoolRouterConfig::default().with_min_responses(2);
         if let Some(max_transaction_gas) = max_transaction_gas {
-            let max_transaction_gas = NonZeroU64::new(max_transaction_gas).expect("not zero");
+            let max_transaction_gas = NonZeroU64::new(max_transaction_gas)
+                .expect("cases never pass a zero max_transaction_gas");
             config = config.with_max_transaction_gas(max_transaction_gas);
         }
         let worker_router =
@@ -3401,6 +3407,36 @@ mod tests {
         let result = worker_router.rank_quotes(&responses, &options);
         assert_eq!(result[0].status(), QuoteStatus::NoRouteFound);
         assert!(matches!(result[0].no_route_cause(), Some(SolveError::MaxGasExceeded)));
+    }
+
+    /// A route over `max_gas` was found and dropped, so it is reported over a pool's insufficient
+    /// liquidity, which it ties with otherwise and loses to as the cause listed last.
+    #[test]
+    fn test_rank_quotes_max_gas_exceeded_outranks_insufficient_liquidity() {
+        let responses = OrderResponses {
+            order_id: "o1".to_string(),
+            quotes: vec![worker_quote((
+                "heavy".to_string(),
+                make_single_quote_with_gas("uniswap_v2", 950, 300_000)
+                    .order()
+                    .clone(),
+            ))],
+            failed_solvers: vec![(
+                "shallow".to_string(),
+                SolveError::insufficient_liquidity(BigUint::from(1_000u64), BigUint::from(1u64)),
+            )],
+        };
+        let options = QuoteOptions::default().with_max_gas(BigUint::from(100_000u64));
+        let worker_router =
+            WorkerPoolRouter::new(vec![], WorkerPoolRouterConfig::default(), default_encoder());
+
+        let result = worker_router.rank_quotes(&responses, &options);
+
+        assert!(
+            matches!(result[0].no_route_cause(), Some(SolveError::MaxGasExceeded)),
+            "{:?}",
+            result[0].no_route_cause()
+        );
     }
 
     #[test]

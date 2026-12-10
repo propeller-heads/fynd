@@ -388,7 +388,7 @@ mod cli_tests {
         assert_eq!(args.max_sync_lag_secs, 30);
     }
 
-    /// `--max-transaction-gas` takes a gas amount above 0; 0 is refused.
+    /// `--max-transaction-gas` takes a gas amount and refuses 0.
     #[test]
     fn test_parses_max_transaction_gas() {
         let cli = Cli::try_parse_from(vec!["fynd", "serve", "--max-transaction-gas", "40000000"])
