@@ -139,8 +139,7 @@ pub fn validate_quote_request(
     if request.orders().is_empty() {
         return Err(RequestValidationError::NoOrders.into());
     }
-    let core_request: fynd_core::QuoteRequest = request.into();
-    let core_request = core_request.into_routable(chain);
+    let core_request = fynd_core::QuoteRequest::into_routable(request.into(), chain);
     for order in core_request.orders() {
         if let Err(source) = order.validate() {
             let order_id = order.id().to_string();
