@@ -10,7 +10,7 @@ pub enum ErrorCode {
     /// The request was malformed or contained invalid parameters.
     ///
     /// Server codes: `BAD_REQUEST` (the body does not parse), `INVALID_ORDER`, and the request
-    /// validation codes `NO_ORDERS`, `TOO_MANY_ORDERS`, `SAME_TOKENS`, `SAME_ASSET`, `ZERO_AMOUNT`,
+    /// validation codes `NO_ORDERS`, `TOO_MANY_ORDERS`, `SAME_TOKENS`, `ZERO_AMOUNT`,
     /// `INVALID_SLIPPAGE`, `CLIENT_FEE_TOO_HIGH` and `REQUIRED_TOKEN_EXCLUDED`. Also
     /// `REQUIRED_TOKENS_NOT_SUPPORTED`: no solver pool serving the request supports
     /// `route_filter.require_tokens`.
@@ -63,7 +63,6 @@ impl ErrorCode {
             "NO_ORDERS" |
             "TOO_MANY_ORDERS" |
             "SAME_TOKENS" |
-            "SAME_ASSET" |
             "ZERO_AMOUNT" |
             "INVALID_SLIPPAGE" |
             "CLIENT_FEE_TOO_HIGH" |
@@ -185,7 +184,6 @@ mod tests {
             "NO_ORDERS",
             "TOO_MANY_ORDERS",
             "SAME_TOKENS",
-            "SAME_ASSET",
             "ZERO_AMOUNT",
             "INVALID_SLIPPAGE",
             "CLIENT_FEE_TOO_HIGH",

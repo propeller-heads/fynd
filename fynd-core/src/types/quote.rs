@@ -1198,22 +1198,15 @@ impl Order {
     ///
     /// Pools trade the routable token, and the router pulls it with an approval, so the order is
     /// solved and encoded with it. A native sell amount is converted to the routable token's
-    /// decimals, rounding down: the part below one routable unit stays with the sender. On every
-    /// other chain the order comes back unchanged.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderValidationError::SameAsset`] when the order swaps the native token for the routable
-    /// token, or back: they are one balance, so there is nothing to swap.
-    pub fn into_routable(self, chain: &Chain) -> Result<Self, OrderValidationError> {
+    /// decimals, rounding down: the part below one routable unit stays with the sender. An order
+    /// between the native and the routable token then names one token twice, which
+    /// [`Self::validate`] rejects as [`OrderValidationError::SameTokens`]. On every other chain
+    /// the order comes back unchanged.
+    #[must_use]
+    pub fn into_routable(self, chain: &Chain) -> Self {
         let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
-            return Ok(self);
+            return self;
         };
-        let is_asset = |token: &Address| *token == native.address || *token == routable.address;
-        if self.token_in != self.token_out && is_asset(&self.token_in) && is_asset(&self.token_out)
-        {
-            return Err(OrderValidationError::SameAsset);
-        }
         let mut order = self;
         if order.token_in == native.address {
             order.token_in = routable.address.clone();
@@ -1227,7 +1220,7 @@ impl Order {
         if order.token_out == native.address {
             order.token_out = routable.address.clone();
         }
-        Ok(order)
+        order
     }
 }
 
@@ -1249,10 +1242,6 @@ pub enum OrderValidationError {
     /// `token_in` and `token_out` are the same address.
     #[error("token_in and token_out must be different")]
     SameTokens,
-    /// `token_in` and `token_out` are the native and the routable token of a chain where both
-    /// share one balance, so the order would swap an asset for itself.
-    #[error("token_in and token_out are one asset on this chain, so there is nothing to swap")]
-    SameAsset,
     /// The requested swap amount is zero.
     #[error("amount must be non-zero")]
     ZeroAmount,

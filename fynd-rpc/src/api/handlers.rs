@@ -128,7 +128,7 @@ pub async fn quote(
 /// # Errors
 ///
 /// [`ApiError::InvalidRequest`] naming the rule the request broke: no orders, an order that fails
-/// [`fynd_core::Order::into_routable`] or [`fynd_core::Order::validate`], encoding options that
+/// [`fynd_core::Order::validate`] once routable, encoding options that
 /// fail [`fynd_core::EncodingOptions::validate`], or a route filter that fails
 /// [`fynd_core::RouteConstraints::validate`]. [`ApiError::BadRequest`] when `priority_fee` does
 /// not fit in 64 bits.
@@ -142,12 +142,11 @@ pub fn validate_quote_request(
     let core_request: fynd_core::QuoteRequest = request.into();
     let mut orders = Vec::with_capacity(core_request.orders().len());
     for order in core_request.orders() {
-        let order_id = order.id().to_string();
-        let order = order
-            .clone()
-            .into_routable(chain)
-            .and_then(|order| order.validate().map(|()| order))
-            .map_err(|source| RequestValidationError::InvalidOrder { order_id, source })?;
+        let order = order.clone().into_routable(chain);
+        if let Err(source) = order.validate() {
+            let order_id = order.id().to_string();
+            return Err(RequestValidationError::InvalidOrder { order_id, source }.into());
+        }
         orders.push(order);
     }
     let core_request = fynd_core::QuoteRequest::new(orders, core_request.options().clone());

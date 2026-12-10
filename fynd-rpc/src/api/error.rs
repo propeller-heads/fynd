@@ -77,7 +77,6 @@ impl RequestValidationError {
             Self::NoOrders => "NO_ORDERS",
             Self::InvalidOrder { source, .. } => match source {
                 OrderValidationError::SameTokens => "SAME_TOKENS",
-                OrderValidationError::SameAsset => "SAME_ASSET",
                 OrderValidationError::ZeroAmount => "ZERO_AMOUNT",
                 other => {
                     warn!(?other, "unhandled OrderValidationError variant");
