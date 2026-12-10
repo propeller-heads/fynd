@@ -651,7 +651,7 @@ mod tests {
     mod quote_pipeline {
 
         use rstest::rstest;
-        use tycho_simulation::tycho_common::models::Chain;
+        use tycho_simulation::tycho_common::{models::Chain, Bytes};
 
         use crate::api::{dto, handlers::validate_quote_request, ApiError, RequestValidationError};
 
@@ -828,6 +828,83 @@ mod tests {
 
             validate_quote_request(request, &Chain::Ethereum)
                 .expect("a fee of 100% and a slippage of 0.5% are valid");
+        }
+
+        const ARC_NATIVE_USDC: &str = "0x0000000000000000000000000000000000000000";
+        const ARC_USDC: &str = "0x3600000000000000000000000000000000000000";
+        const ARC_OTHER: &str = "0x1111111111111111111111111111111111111111";
+
+        /// On Arc, native USDC and the ERC-20 at `0x3600` are one balance, so swapping one for
+        /// the other is rejected in both directions.
+        #[rstest]
+        #[case::native_to_routable(ARC_NATIVE_USDC, ARC_USDC)]
+        #[case::routable_to_native(ARC_USDC, ARC_NATIVE_USDC)]
+        fn test_validate_quote_request_rejects_same_asset_on_arc(
+            #[case] token_in: &str,
+            #[case] token_out: &str,
+        ) {
+            let request = dto_request(vec![dto_order_for(token_in, token_out, "1000000")]);
+
+            match validate_quote_request(request, &Chain::Arc) {
+                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "SAME_ASSET"),
+                other => panic!("expected SAME_ASSET, got {other:?}"),
+            }
+        }
+
+        /// An Arc order for native USDC is solved as the ERC-20 at `0x3600`, its sell amount in
+        /// the ERC-20's 6 decimals.
+        #[rstest]
+        #[case::sells_native(
+            ARC_NATIVE_USDC,
+            ARC_OTHER,
+            "15322697250000000000",
+            ARC_USDC,
+            ARC_OTHER,
+            "15322697"
+        )]
+        #[case::buys_native(ARC_OTHER, ARC_NATIVE_USDC, "1000", ARC_OTHER, ARC_USDC, "1000")]
+        fn test_validate_quote_request_routes_native_usdc_as_erc20_on_arc(
+            #[case] token_in: &str,
+            #[case] token_out: &str,
+            #[case] amount: &str,
+            #[case] routed_in: &str,
+            #[case] routed_out: &str,
+            #[case] routed_amount: &str,
+        ) {
+            let request = dto_request(vec![dto_order_for(token_in, token_out, amount)]);
+
+            let core_request = validate_quote_request(request, &Chain::Arc).expect("valid");
+
+            let order = &core_request.orders()[0];
+            assert_eq!(order.token_in(), &Bytes::from(routed_in));
+            assert_eq!(order.token_out(), &Bytes::from(routed_out));
+            assert_eq!(order.amount().to_string(), routed_amount);
+        }
+
+        /// A native sell below one ERC-20 unit rounds to nothing and is rejected.
+        #[test]
+        fn test_validate_quote_request_rejects_native_dust_on_arc() {
+            let request =
+                dto_request(vec![dto_order_for(ARC_NATIVE_USDC, ARC_OTHER, "999999999999")]);
+
+            match validate_quote_request(request, &Chain::Arc) {
+                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "ZERO_AMOUNT"),
+                other => panic!("expected ZERO_AMOUNT, got {other:?}"),
+            }
+        }
+
+        /// A chain with a wrapper keeps native ETH as it is: wrapping it is a real step.
+        #[test]
+        fn test_validate_quote_request_keeps_native_eth() {
+            let eth = "0x0000000000000000000000000000000000000000";
+            let request = dto_request(vec![dto_order_for(eth, WETH, "1000")]);
+
+            let core_request = validate_quote_request(request, &Chain::Ethereum).expect("valid");
+
+            let order = &core_request.orders()[0];
+            assert_eq!(order.token_in(), &Bytes::from(eth));
+            assert_eq!(order.token_out(), &Bytes::from(WETH));
+            assert_eq!(order.amount().to_string(), "1000");
         }
 
         #[test]
