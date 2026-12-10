@@ -834,7 +834,7 @@ mod tests {
         #[rstest]
         #[case::native_to_routable(ARC_NATIVE_USDC, ARC_USDC)]
         #[case::routable_to_native(ARC_USDC, ARC_NATIVE_USDC)]
-        fn test_validate_quote_request_rejects_native_to_erc20_usdc_on_arc(
+        fn test_validate_quote_request_native_to_erc20_usdc_on_arc(
             #[case] token_in: &str,
             #[case] token_out: &str,
         ) {
@@ -858,7 +858,7 @@ mod tests {
             "15322697"
         )]
         #[case::buys_native(ARC_OTHER, ARC_NATIVE_USDC, "1000", ARC_OTHER, ARC_USDC, "1000")]
-        fn test_validate_quote_request_routes_native_usdc_as_erc20_on_arc(
+        fn test_validate_quote_request_native_usdc_on_arc(
             #[case] token_in: &str,
             #[case] token_out: &str,
             #[case] amount: &str,
@@ -878,7 +878,7 @@ mod tests {
 
         /// A native sell below one ERC-20 unit rounds to nothing and is rejected.
         #[test]
-        fn test_validate_quote_request_rejects_native_dust_on_arc() {
+        fn test_validate_quote_request_native_usdc_dust_on_arc() {
             let request =
                 dto_request(vec![dto_order_for(ARC_NATIVE_USDC, ARC_OTHER, "999999999999")]);
 
@@ -890,7 +890,7 @@ mod tests {
 
         /// A chain with a wrapper keeps native ETH as it is: wrapping it is a real step.
         #[test]
-        fn test_validate_quote_request_keeps_native_eth() {
+        fn test_validate_quote_request_native_eth() {
             let eth = "0x0000000000000000000000000000000000000000";
             let request = dto_request(vec![dto_order_for(eth, WETH, "1000")]);
 
