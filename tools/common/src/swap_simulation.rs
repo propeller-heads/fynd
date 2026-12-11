@@ -729,6 +729,8 @@ pub fn parse_return_amount(data: &[u8]) -> Option<BigUint> {
 
 #[cfg(test)]
 mod tests {
+    use fynd_core::simulation::token_layout::{BalanceEncoding, KeyOrder, MappingPosition};
+
     use super::*;
 
     const SENDER: Address = Address::repeat_byte(0x11);
@@ -743,6 +745,56 @@ mod tests {
     fn native_swap_with_extra_state(address: Address) -> (StateOverride, BigUint) {
         let account = AccountOverride { balance: Some(U256::from(7)), ..Default::default() };
         (StateOverride::from_iter([(address, account)]), BigUint::ZERO)
+    }
+
+    const ERC20_TOKEN: Address = Address::repeat_byte(0x33);
+
+    /// The sender's balance and allowance words of an ERC-20 `token_in` stored as `encoding`. The
+    /// runner is offline, so the token's layout is seeded in the cache rather than probed.
+    async fn erc20_funding_words(encoding: BalanceEncoding) -> (B256, B256) {
+        let direct = |base| MappingPosition::Direct { base, key_order: KeyOrder::Solidity };
+        let layout =
+            TokenLayout::new(ERC20_TOKEN, direct(0), direct(1)).with_balance_encoding(encoding);
+        let runner = offline_runner();
+        runner
+            .layouts
+            .lock()
+            .await
+            .insert((ERC20_TOKEN, ROUTER), layout);
+        let value = BigUint::ZERO;
+        let swap = SwapCall::new(ERC20_TOKEN, Address::ZERO, ROUTER, &[], &value);
+
+        let overrides = runner
+            .build_overrides(&swap)
+            .await
+            .unwrap();
+
+        let state_diff = overrides[&ERC20_TOKEN]
+            .state_diff
+            .as_ref()
+            .unwrap();
+        (
+            state_diff[&layout.balance_slot(SENDER)],
+            state_diff[&layout.allowance_slot(SENDER, ROUTER)],
+        )
+    }
+
+    #[tokio::test]
+    async fn test_build_overrides_erc20_plain_balance() {
+        let (balance, allowance) = erc20_funding_words(BalanceEncoding::Plain).await;
+
+        assert_eq!(balance, B256::from(SIMULATION_FUNDING_VALUE));
+        assert_eq!(allowance, B256::from(SIMULATION_FUNDING_VALUE));
+    }
+
+    #[tokio::test]
+    async fn test_build_overrides_erc20_scaled_balance() {
+        let rate = U256::from(3_u8);
+
+        let (balance, allowance) = erc20_funding_words(BalanceEncoding::Scaled { rate }).await;
+
+        assert_eq!(balance, B256::from(SIMULATION_FUNDING_VALUE * rate));
+        assert_eq!(allowance, B256::from(SIMULATION_FUNDING_VALUE));
     }
 
     #[tokio::test]
