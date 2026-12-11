@@ -493,6 +493,8 @@ A request to `/v1/{chain}/…` for a chain that isn't configured returns `404` w
 
 Use the zero address (`0x0000000000000000000000000000000000000000`) as `token_in` or `token_out` to swap the chain's native gas token (ETH on Ethereum/Base/Arbitrum/Unichain/Robinhood Chain, BNB on BSC, POL on Polygon, HYPE on Elysium). Native-token `token_in` skips the approval step — the router wraps native gas for you.
 
+On Arc, native USDC and the ERC-20 USDC at `0x3600000000000000000000000000000000000000` are one balance, so there is nothing to wrap. Fynd routes a native-USDC order as the ERC-20: the quote's route and transaction use `0x3600…`, and a native sell's `amount_in` is in the ERC-20's 6 decimals, rounded down from the requested 18-decimal `amount`. Approve the ERC-20 like any other `token_in`. An order between native and ERC-20 USDC names one token twice and is rejected with `SAME_TOKENS`.
+
 ## API key limits by tier
 
 Your API key belongs to a **plan** that sets your rate limit. Limits are enforced per key by a token-bucket limiter at the gateway.
@@ -538,7 +540,7 @@ A `400` carries a `code` naming what to fix. `BAD_REQUEST` means the body did no
 | --- | --- |
 | `NO_ORDERS` | `orders` is empty |
 | `TOO_MANY_ORDERS` | `orders` holds more than 10 orders (see [Request a quote](#3-request-a-quote)) |
-| `SAME_TOKENS` | An order's `token_in` equals its `token_out` |
+| `SAME_TOKENS` | An order's `token_in` equals its `token_out`. On Arc, native USDC and the ERC-20 USDC at `0x3600…` count as one token |
 | `ZERO_AMOUNT` | An order's `amount` is `0` |
 | `INVALID_SLIPPAGE` | `encoding_options.slippage` is not a number from `0` to below `1` |
 | `CLIENT_FEE_TOO_HIGH` | `encoding_options.client_fee_params.bps` is above `10000` |

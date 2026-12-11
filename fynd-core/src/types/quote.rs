@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{serde_as, DisplayFromStr};
 pub use tycho_execution::encoding::models::UserTransferType;
 use tycho_simulation::tycho_common::{
-    models::{protocol::ProtocolComponent, token::Token, Address},
+    models::{protocol::ProtocolComponent, token::Token, Address, Chain, NativeAsset},
     simulation::protocol_sim::ProtocolSim,
     Bytes,
 };
@@ -80,6 +80,17 @@ impl QuoteRequest {
     #[must_use]
     pub fn with_options(mut self, options: QuoteOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Rewrites every order with [`Order::into_routable`] for `chain`.
+    #[must_use]
+    pub fn into_routable(mut self, chain: &Chain) -> Self {
+        self.orders = self
+            .orders
+            .into_iter()
+            .map(|order| order.into_routable(chain))
+            .collect();
         self
     }
 }
@@ -1191,6 +1202,37 @@ impl Order {
         }
 
         Ok(())
+    }
+
+    /// Names the chain's routable token instead of its native token, on a chain where the two
+    /// share one balance: Tycho's `NativeAsset::SharedBalance`, which only Arc is today (native
+    /// USDC and its ERC-20 at `0x3600…`).
+    ///
+    /// Pools trade the routable token, and the router pulls it with an approval, so the order is
+    /// solved and encoded with it. A native sell amount is converted to the routable token's
+    /// decimals, rounding down: the part below one routable unit stays with the sender. An order
+    /// between the native and the routable token then names one token twice, which
+    /// [`Self::validate`] rejects as [`OrderValidationError::SameTokens`]. On every other chain
+    /// the order comes back unchanged.
+    #[must_use]
+    pub fn into_routable(self, chain: &Chain) -> Self {
+        let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
+            return self;
+        };
+        let mut order = self;
+        if order.token_in == native.address {
+            order.token_in = routable.address.clone();
+            order.amount = match order.side {
+                OrderSide::Sell => {
+                    order.amount * BigUint::from(10u8).pow(routable.decimals) /
+                        BigUint::from(10u8).pow(native.decimals)
+                }
+            };
+        }
+        if order.token_out == native.address {
+            order.token_out = routable.address.clone();
+        }
+        order
     }
 }
 

@@ -8,6 +8,7 @@ use num_traits::ToPrimitive;
 use tracing::instrument;
 #[cfg(feature = "experimental")]
 use tracing::{debug, info, warn};
+use tycho_simulation::tycho_common::models::Chain;
 
 use super::{dto, ApiError, AppState, RouteConfigurator};
 #[cfg(feature = "experimental")]
@@ -82,7 +83,7 @@ pub async fn quote(
     http_request: HttpRequest,
 ) -> Result<HttpResponse, ApiError> {
     let access = exclusive_access::from_headers(http_request.headers());
-    let core_request = validate_quote_request(request.into_inner())?;
+    let core_request = validate_quote_request(request.into_inner(), &state.chain())?;
     let core_request =
         jit_router::apply(core_request, jit_router::from_headers(http_request.headers()));
     let request_record = RequestRecord::capture(&core_request, access);
@@ -117,6 +118,10 @@ pub async fn quote(
 
 /// Validates a wire-format quote request and converts it to the core type.
 ///
+/// On a chain whose native token shares one balance with a routable token (Arc's USDC), each
+/// order names the routable token instead of the native token before it is validated; see
+/// [`fynd_core::Order::into_routable`].
+///
 /// Take a [`RequestRecord::capture`] of the returned request before solving it, so the outcome
 /// can be recorded with [`QuoteRecord::build`] and logged with [`log_quote_outcome`].
 ///
@@ -129,11 +134,12 @@ pub async fn quote(
 /// not fit in 64 bits.
 pub fn validate_quote_request(
     request: dto::QuoteRequest,
+    chain: &Chain,
 ) -> Result<fynd_core::QuoteRequest, ApiError> {
     if request.orders().is_empty() {
         return Err(RequestValidationError::NoOrders.into());
     }
-    let core_request: fynd_core::QuoteRequest = request.into();
+    let core_request = fynd_core::QuoteRequest::into_routable(request.into(), chain);
     for order in core_request.orders() {
         if let Err(source) = order.validate() {
             let order_id = order.id().to_string();
@@ -640,6 +646,7 @@ mod tests {
     mod quote_pipeline {
 
         use rstest::rstest;
+        use tycho_simulation::tycho_common::{models::Chain, Bytes};
 
         use crate::api::{dto, handlers::validate_quote_request, ApiError, RequestValidationError};
 
@@ -681,7 +688,7 @@ mod tests {
 
         /// The code the request is rejected with.
         fn rejection_code(request: dto::QuoteRequest) -> &'static str {
-            match validate_quote_request(request) {
+            match validate_quote_request(request, &Chain::Ethereum) {
                 Err(ApiError::InvalidRequest(err)) => err.code(),
                 other => panic!("expected an InvalidRequest rejection, got {other:?}"),
             }
@@ -715,7 +722,8 @@ mod tests {
                 .id()
                 .to_string();
 
-            let err = validate_quote_request(request).expect_err("the second order is invalid");
+            let err = validate_quote_request(request, &Chain::Ethereum)
+                .expect_err("the second order is invalid");
 
             let ApiError::InvalidRequest(RequestValidationError::InvalidOrder { order_id, .. }) =
                 err
@@ -777,7 +785,8 @@ mod tests {
             match rejection {
                 Some(code) => assert_eq!(rejection_code(request), code),
                 None => {
-                    validate_quote_request(request).expect("the route filter is satisfiable");
+                    validate_quote_request(request, &Chain::Ethereum)
+                        .expect("the route filter is satisfiable");
                 }
             }
         }
@@ -792,7 +801,7 @@ mod tests {
             }))
             .expect("valid request json");
 
-            match validate_quote_request(request) {
+            match validate_quote_request(request, &Chain::Ethereum) {
                 Ok(_) => assert!(ok, "{priority_fee} must be rejected"),
                 Err(ApiError::BadRequest(_)) => assert!(!ok, "{priority_fee} must be accepted"),
                 Err(other) => panic!("expected a BadRequest rejection, got {other:?}"),
@@ -812,14 +821,92 @@ mod tests {
                 }
             }));
 
-            validate_quote_request(request)
+            validate_quote_request(request, &Chain::Ethereum)
                 .expect("a fee of 100% and a slippage of 0.5% are valid");
+        }
+
+        const ARC_NATIVE_USDC: &str = "0x0000000000000000000000000000000000000000";
+        const ARC_USDC: &str = "0x3600000000000000000000000000000000000000";
+        const ARC_OTHER: &str = "0x1111111111111111111111111111111111111111";
+
+        /// On Arc, native USDC and the ERC-20 at `0x3600` are one token, so swapping one for the
+        /// other is rejected as the same token, in both directions.
+        #[rstest]
+        #[case::native_to_routable(ARC_NATIVE_USDC, ARC_USDC)]
+        #[case::routable_to_native(ARC_USDC, ARC_NATIVE_USDC)]
+        fn test_validate_quote_request_native_to_erc20_usdc_on_arc(
+            #[case] token_in: &str,
+            #[case] token_out: &str,
+        ) {
+            let request = dto_request(vec![dto_order_for(token_in, token_out, "1000000")]);
+
+            match validate_quote_request(request, &Chain::Arc) {
+                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "SAME_TOKENS"),
+                other => panic!("expected SAME_TOKENS, got {other:?}"),
+            }
+        }
+
+        /// An Arc order for native USDC is solved as the ERC-20 at `0x3600`, its sell amount in
+        /// the ERC-20's 6 decimals.
+        #[rstest]
+        #[case::sells_native(
+            ARC_NATIVE_USDC,
+            ARC_OTHER,
+            "15322697250000000000",
+            ARC_USDC,
+            ARC_OTHER,
+            "15322697"
+        )]
+        #[case::buys_native(ARC_OTHER, ARC_NATIVE_USDC, "1000", ARC_OTHER, ARC_USDC, "1000")]
+        fn test_validate_quote_request_native_usdc_on_arc(
+            #[case] token_in: &str,
+            #[case] token_out: &str,
+            #[case] amount: &str,
+            #[case] routed_in: &str,
+            #[case] routed_out: &str,
+            #[case] routed_amount: &str,
+        ) {
+            let request = dto_request(vec![dto_order_for(token_in, token_out, amount)]);
+
+            let core_request = validate_quote_request(request, &Chain::Arc).expect("valid");
+
+            let order = &core_request.orders()[0];
+            assert_eq!(order.token_in(), &Bytes::from(routed_in));
+            assert_eq!(order.token_out(), &Bytes::from(routed_out));
+            assert_eq!(order.amount().to_string(), routed_amount);
+        }
+
+        /// A native sell below one ERC-20 unit rounds to nothing and is rejected.
+        #[test]
+        fn test_validate_quote_request_native_usdc_dust_on_arc() {
+            let request =
+                dto_request(vec![dto_order_for(ARC_NATIVE_USDC, ARC_OTHER, "999999999999")]);
+
+            match validate_quote_request(request, &Chain::Arc) {
+                Err(ApiError::InvalidRequest(err)) => assert_eq!(err.code(), "ZERO_AMOUNT"),
+                other => panic!("expected ZERO_AMOUNT, got {other:?}"),
+            }
+        }
+
+        /// A chain with a wrapper keeps native ETH as it is: wrapping it is a real step.
+        #[test]
+        fn test_validate_quote_request_native_eth() {
+            let eth = "0x0000000000000000000000000000000000000000";
+            let request = dto_request(vec![dto_order_for(eth, WETH, "1000")]);
+
+            let core_request = validate_quote_request(request, &Chain::Ethereum).expect("valid");
+
+            let order = &core_request.orders()[0];
+            assert_eq!(order.token_in(), &Bytes::from(eth));
+            assert_eq!(order.token_out(), &Bytes::from(WETH));
+            assert_eq!(order.amount().to_string(), "1000");
         }
 
         #[test]
         fn test_validate_quote_request_converts_valid_orders() {
             let core_request =
-                validate_quote_request(dto_request(vec![dto_order()])).expect("valid");
+                validate_quote_request(dto_request(vec![dto_order()]), &Chain::Ethereum)
+                    .expect("valid");
             assert_eq!(core_request.orders().len(), 1);
         }
     }
