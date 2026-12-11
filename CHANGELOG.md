@@ -1,4 +1,16 @@
 
+## [0.129.7](https://github.com/propeller-heads/fynd/compare/0.129.6...0.129.7) (2026-12-11)
+
+### Features
+
+* cap every request's max_gas at a configured max_transaction_gas ([28a4c48](https://github.com/propeller-heads/fynd/commit/28a4c48350ebd9b4513e7604f75702a178d17f0b))
+* report routes over max_transaction_gas apart from max_gas ([3f82f9b](https://github.com/propeller-heads/fynd/commit/3f82f9bc1e78355a52aa70afbeab41d9c2b34393))
+
+### Bug Fixes
+
+* address the review of the max_transaction_gas cap ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
+
+
 ## [0.129.6](https://github.com/propeller-heads/fynd/compare/0.129.5...0.129.6) (2026-12-03)
 
 ### Features
