@@ -65,7 +65,7 @@ use crate::{
         pamm_overrides,
         simulator::{QuoteSimulator, SimulationPurpose},
     },
-    types::{ComponentId, RouteRejection, Swap},
+    types::{quote::FallbackFloor, ComponentId, RouteRejection, Swap},
     worker_pool::task_queue::TaskQueueHandle,
     BlockInfo, EncodingOptions, Order, OrderQuote, OrderSide, Quote, QuoteOptions, QuoteRequest,
     QuoteStatus, SolveError, SolveParams,
@@ -663,12 +663,33 @@ impl WorkerPoolRouter {
         }
 
         // Process each order independently in parallel
+        let router_fees = request
+            .options()
+            .encoding_options()
+            .map(|_| self.encoder.router_fees().snapshot());
         let order_futures: Vec<_> = request
             .orders()
             .iter()
             .zip(&allocations)
             .map(|(order, allocation)| {
-                self.solve_order(order.clone(), params.clone(), deadline, min_responses, allocation)
+                let mut order_params = params.clone();
+                if let (Some(encoding_options), Some(router_fees)) =
+                    (request.options().encoding_options(), router_fees.as_ref())
+                {
+                    let client_fee_bps = encoding_options
+                        .client_fee_params()
+                        .map_or(0, |f| f.bps());
+                    let fee_client = encoding_options
+                        .client_fee_params()
+                        .map_or_else(|| order.sender(), |f| f.receiver());
+                    let fee_rates = router_fees.fees_for(fee_client);
+                    order_params = order_params.with_fallback_floor(FallbackFloor::new(
+                        encoding_options.slippage(),
+                        client_fee_bps,
+                        fee_rates,
+                    ));
+                }
+                self.solve_order(order.clone(), order_params, deadline, min_responses, allocation)
             })
             .collect();
 
@@ -2299,6 +2320,186 @@ mod tests {
                 .status(),
             QuoteStatus::Success
         );
+    }
+
+    #[tokio::test]
+    async fn test_solve_retries_without_fallback_below_min_amount_out() {
+        use crate::{
+            algorithm::{
+                most_liquid::DepthAndPrice,
+                request::SolveRequest,
+                test_utils::{setup_market_weighted, token},
+                Algorithm, AlgorithmError,
+            },
+            derived::computation::ComputationRequirements,
+            graph::{PetgraphStableDiGraphManager, StableDiGraph},
+            types::RouteResult,
+            worker_pool::pool::WorkerPoolBuilder,
+        };
+
+        const FALLBACK_POOL: &str = "0x3333333333333333333333333333333333333333";
+
+        struct PammThenOnchainAlgorithm;
+
+        impl Algorithm for PammThenOnchainAlgorithm {
+            type GraphType = StableDiGraph<DepthAndPrice>;
+            type GraphManager = PetgraphStableDiGraphManager<DepthAndPrice>;
+
+            fn name(&self) -> &str {
+                "pamm_then_onchain_mock"
+            }
+
+            async fn find_best_route(
+                &self,
+                request: SolveRequest<'_, Self::GraphType>,
+            ) -> Result<RouteResult, AlgorithmError> {
+                let token_a = token(0x01, "A");
+                let token_b = token(0x02, "B");
+                if !request.constraints().excludes_pool("bebop_ab") {
+                    let swap = Swap::new(
+                        "bebop_ab".to_string(),
+                        "fallback:rfq:bebop".to_string(),
+                        token_a.address.clone(),
+                        token_b.address.clone(),
+                        BigUint::from(100u64),
+                        BigUint::from(200u64),
+                        BigUint::from(1u64),
+                        component_with_protocol(
+                            "bebop_ab",
+                            "fallback:rfq:bebop",
+                            &[token_a.clone(), token_b.clone()],
+                        ),
+                        Box::new(MockProtocolSim::new(2.0)),
+                    );
+                    let route = Route::new(
+                        vec![swap],
+                        [
+                            (token_a.address.clone(), token_a),
+                            (token_b.address.clone(), token_b),
+                        ],
+                    )
+                    .expect("route");
+                    return Ok(RouteResult::new(
+                        route,
+                        num_bigint::BigInt::from(200),
+                        BigUint::from(1u64),
+                    ));
+                }
+                if !request.constraints().excludes_pool(FALLBACK_POOL) {
+                    let swap = Swap::new(
+                        FALLBACK_POOL.to_string(),
+                        "uniswap_v3".to_string(),
+                        token_a.address.clone(),
+                        token_b.address.clone(),
+                        BigUint::from(100u64),
+                        BigUint::from(180u64),
+                        BigUint::from(1u64),
+                        component_with_protocol(
+                            FALLBACK_POOL,
+                            "uniswap_v3",
+                            &[token_a.clone(), token_b.clone()],
+                        ),
+                        Box::new(MockProtocolSim::new(1.8)),
+                    );
+                    let route = Route::new(
+                        vec![swap],
+                        [
+                            (token_a.address.clone(), token_a),
+                            (token_b.address.clone(), token_b),
+                        ],
+                    )
+                    .expect("route");
+                    return Ok(RouteResult::new(
+                        route,
+                        num_bigint::BigInt::from(180),
+                        BigUint::from(1u64),
+                    ));
+                }
+                Err(AlgorithmError::NoPath {
+                    from: token_a.address,
+                    to: token_b.address,
+                    reason: NoPathReason::NoGraphPath,
+                })
+            }
+
+            fn computation_requirements(&self) -> ComputationRequirements {
+                ComputationRequirements::none()
+            }
+
+            fn timeout(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+        }
+
+        let token_a = token(0x01, "A");
+        let token_b = token(0x02, "B");
+        let (market, _) = setup_market_weighted(vec![]);
+        {
+            let mut state = market.try_write().expect("uncontended");
+            state.upsert_tokens([token_a.clone(), token_b.clone()]);
+            state.upsert_components([
+                component_with_protocol(
+                    FALLBACK_POOL,
+                    "uniswap_v3",
+                    &[token_a.clone(), token_b.clone()],
+                ),
+                component_with_protocol(
+                    "bebop_ab",
+                    "fallback:rfq:bebop",
+                    &[token_a.clone(), token_b.clone()],
+                ),
+            ]);
+            state.update_states([
+                (
+                    FALLBACK_POOL.to_string(),
+                    Box::new(MockProtocolSim::new(1.8)) as Box<dyn ProtocolSim>,
+                ),
+                (
+                    "bebop_ab".to_string(),
+                    Box::new(MockProtocolSim::new(2.0)) as Box<dyn ProtocolSim>,
+                ),
+            ]);
+        }
+
+        let (_event_tx, event_rx) = tokio::sync::broadcast::channel(16);
+        let (_derived_tx, derived_rx) = tokio::sync::broadcast::channel(16);
+        let (pool, queue) = WorkerPoolBuilder::new()
+            .name("pamm_then_onchain")
+            .num_workers(1)
+            .with_algorithm("pamm_then_onchain_mock", |_| PammThenOnchainAlgorithm)
+            .build(market, DerivedData::new_shared(), event_rx, derived_rx)
+            .expect("worker pool");
+
+        let router = WorkerPoolRouter::new(
+            vec![SolverPoolHandle::new("pamm_then_onchain", queue)],
+            WorkerPoolRouterConfig::default(),
+            default_encoder(),
+        );
+
+        let order = Order::new(
+            token_a.address.clone(),
+            token_b.address.clone(),
+            BigUint::from(100u64),
+            OrderSide::Sell,
+            Bytes::from([0x11; 20]),
+        );
+        let options = QuoteOptions::default().with_encoding_options(EncodingOptions::new(0.01));
+        let request = QuoteRequest::new(vec![order], options);
+
+        let ranked = router
+            .solve(&request, ExclusiveAccess::Denied)
+            .await
+            .expect("solve");
+        pool.shutdown();
+
+        let best = &ranked.per_order()[0][0];
+        assert_eq!(
+            best.status(),
+            QuoteStatus::Success,
+            "no_route_cause = {:?}",
+            best.no_route_cause()
+        );
+        assert_eq!(best.amount_out(), &BigUint::from(180u64));
     }
 
     // Helper to create a mock worker pool that responds with a given solution
