@@ -37,7 +37,7 @@ use crate::{
     algorithm::NoPathReason,
     encoding::{
         hooks::{CalldataHook, SolutionHook},
-        router_fees::LEGACY_BPS_DENOMINATOR,
+        router_fees::{FeeRates, LEGACY_BPS_DENOMINATOR},
     },
     feed::market_data::StateLabel,
     price_guard::config::PriceGuardConfig,
@@ -452,6 +452,32 @@ type SharedConstraintCache = Arc<Mutex<Option<(u64, Arc<ResolvedRouteConstraints
 
 /// Parameters for a single solve operation.
 ///
+/// Floor parameters for checking whether a pAMM route's fallback fill clears `min_amount_out`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FallbackFloor {
+    slippage: f64,
+    client_fee_bps: u16,
+    fee_rates: FeeRates,
+}
+
+impl FallbackFloor {
+    pub(crate) fn new(slippage: f64, client_fee_bps: u16, fee_rates: FeeRates) -> Self {
+        Self { slippage, client_fee_bps, fee_rates }
+    }
+
+    pub(crate) fn slippage(self) -> f64 {
+        self.slippage
+    }
+
+    pub(crate) fn client_fee_bps(self) -> u16 {
+        self.client_fee_bps
+    }
+
+    pub(crate) fn fee_rates(self) -> FeeRates {
+        self.fee_rates
+    }
+}
+
 /// Constructed from [`QuoteOptions`] and passed through the task pipeline down to the worker.
 /// Kept separate from [`QuoteOptions`] so solve-specific parameters can evolve independently
 /// of the HTTP request surface.
@@ -467,6 +493,8 @@ pub struct SolveParams {
     exclusive_access: ExclusiveAccess,
     /// Priority fee per gas, in wei, to solve at. `None` uses the feed's priority fee.
     priority_fee: Option<BigUint>,
+    /// Slippage and fee parameters for checking pAMM fallback outputs against `min_amount_out`.
+    fallback_floor: Option<FallbackFloor>,
     /// Per-request resolved constraints shared by all cloned solve tasks.
     #[doc(hidden)]
     constraint_cache: SharedConstraintCache,
@@ -479,6 +507,7 @@ impl Clone for SolveParams {
             route_filter: self.route_filter.clone(),
             exclusive_access: self.exclusive_access,
             priority_fee: self.priority_fee.clone(),
+            fallback_floor: self.fallback_floor,
             constraint_cache: self.constraint_cache.clone(),
         }
     }
@@ -492,6 +521,7 @@ impl std::fmt::Debug for SolveParams {
             .field("route_filter", &self.route_filter)
             .field("exclusive_access", &self.exclusive_access)
             .field("priority_fee", &self.priority_fee)
+            .field("fallback_floor", &self.fallback_floor)
             .finish()
     }
 }
@@ -503,6 +533,7 @@ impl Default for SolveParams {
             route_filter: RouteConstraints::default(),
             exclusive_access: ExclusiveAccess::default(),
             priority_fee: None,
+            fallback_floor: None,
             constraint_cache: Arc::new(Mutex::new(None)),
         }
     }
@@ -552,6 +583,17 @@ impl SolveParams {
     /// Returns the priority fee per gas to solve at, if one was set.
     pub fn priority_fee(&self) -> Option<&BigUint> {
         self.priority_fee.as_ref()
+    }
+
+    /// Sets the fallback floor parameters used to reject pAMM routes below `min_amount_out`.
+    pub(crate) fn with_fallback_floor(mut self, floor: FallbackFloor) -> Self {
+        self.fallback_floor = Some(floor);
+        self
+    }
+
+    /// Returns the fallback floor parameters, if encoding options were provided.
+    pub(crate) fn fallback_floor(&self) -> Option<FallbackFloor> {
+        self.fallback_floor
     }
 
     pub(crate) fn cached_constraints(&self) -> &SharedConstraintCache {
