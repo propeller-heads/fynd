@@ -52,7 +52,7 @@ use crate::{
 /// -- stETH multiplies a holder's shares by the pooled-ETH rate -- and `U256::MAX >> 1` overflows
 /// that multiplication before the simulated transfer starts. Leaving the high bits clear also
 /// keeps a token that packs flags into its balance word reading the value back unchanged.
-const SIMULATION_FUNDING_VALUE: U256 =
+pub const SIMULATION_FUNDING_VALUE: U256 =
     uint!(1_000_000_000_000_000_000_000_000_000_000_000_000_U256);
 
 /// Gas limit for the simulated call, as a multiple of the gas the quote estimated.
