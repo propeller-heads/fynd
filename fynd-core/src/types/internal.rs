@@ -233,6 +233,11 @@ pub enum SolveError {
     #[error("all routes exceed the requested max_gas")]
     MaxGasExceeded,
 
+    /// Routes were found but every quote exceeded the router's `max_transaction_gas`, the most gas
+    /// the server lets one transaction use, which was below the request's own `max_gas`.
+    #[error("all routes exceed the server's max_transaction_gas")]
+    MaxTransactionGasExceeded,
+
     /// The request requires tokens, and no worker pool serving it supports that.
     ///
     /// The router fails the request with it when every pool serving it lacks support; a worker
@@ -314,6 +319,7 @@ impl SolveError {
             SolveError::FailedEncoding(_) => "encoding_failed",
             SolveError::EncodingUnavailable(_) => "encoding_unavailable",
             SolveError::MaxGasExceeded => "max_gas_exceeded",
+            SolveError::MaxTransactionGasExceeded => "max_transaction_gas_exceeded",
             SolveError::RequiredTokensNotSupported => "required_tokens_not_supported",
             SolveError::MissingData(_) => "missing_data",
             SolveError::SimulationFailed(_) => "simulation_failed",
@@ -332,6 +338,7 @@ mod tests {
     #[case(SolveError::NoRouteFound { order_id: "o1".to_string(), reason: None }, "no_route")]
     #[case(SolveError::QueueFull, "queue_full")]
     #[case(SolveError::MaxGasExceeded, "max_gas_exceeded")]
+    #[case(SolveError::MaxTransactionGasExceeded, "max_transaction_gas_exceeded")]
     #[case(SolveError::RequiredTokensNotSupported, "required_tokens_not_supported")]
     #[case(SolveError::AlgorithmError("boom".to_string()), "algorithm_error")]
     #[case(SolveError::MissingData("gas".to_string()), "missing_data")]

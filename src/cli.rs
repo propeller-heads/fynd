@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZeroU64, path::PathBuf};
 
 use clap::Parser;
 use fynd_rpc::config::defaults;
@@ -153,6 +153,12 @@ pub struct ServeArgs {
     /// still be retried on the next candidate (0 = no retries)
     #[arg(long, default_value_t = defaults::ENCODING_RETRY_BUDGET.as_millis() as u64)]
     pub encoding_retry_budget_ms: u64,
+
+    /// Largest gas estimate a quote may be served with: every request's `max_gas` is capped at it,
+    /// so a route that cannot fit in one transaction is never returned. Set it to the chain's
+    /// per-transaction gas limit plus a margin, since gas estimates are rough. No cap when unset
+    #[arg(long, env)]
+    pub max_transaction_gas: Option<NonZeroU64>,
 
     /// Path to worker pools TOML config file
     #[arg(short, long, env, default_value = "worker_pools.toml")]
@@ -344,6 +350,7 @@ mod cli_tests {
         assert_eq!(args.worker_router_timeout_ms, 100);
         assert_eq!(args.worker_router_min_responses, 0);
         assert_eq!(args.encoding_retry_budget_ms, 5);
+        assert_eq!(args.max_transaction_gas, None);
         assert_eq!(args.blocklist_config, None);
         assert_eq!(args.hosted_swagger_url, None);
         assert_eq!(args.collector_url, None);
@@ -379,6 +386,19 @@ mod cli_tests {
 
         std::env::remove_var("MAX_SYNC_LAG_SECS");
         assert_eq!(args.max_sync_lag_secs, 30);
+    }
+
+    /// `--max-transaction-gas` takes a gas amount and refuses 0.
+    #[test]
+    fn test_parses_max_transaction_gas() {
+        let cli = Cli::try_parse_from(vec!["fynd", "serve", "--max-transaction-gas", "40000000"])
+            .expect("parse errored");
+        let Commands::Serve(args) = cli.command else {
+            panic!("expected Serve command");
+        };
+
+        assert_eq!(args.max_transaction_gas, NonZeroU64::new(40_000_000));
+        assert!(Cli::try_parse_from(vec!["fynd", "serve", "--max-transaction-gas", "0"]).is_err());
     }
 
     #[test]

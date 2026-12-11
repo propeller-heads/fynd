@@ -138,7 +138,11 @@ the gas price into `MarketState`.
 
 **Solving** (`Solver::quote(request)`):
 
-0. `WorkerPoolRouter` allocates the pools serving each order — today an exclusive-access pool is
+0. With `WorkerPoolRouterConfig::with_max_transaction_gas` set, `WorkerPoolRouter` caps the
+   request's `max_gas` at it (a lower request `max_gas` wins), so routes above the chain's
+   transaction limit are dropped. An order left with none reports `max_transaction_gas_exceeded`
+   when the cap lowered the request's `max_gas`, else `max_gas_exceeded`.
+   Then it allocates the pools serving each order — today an exclusive-access pool is
    allocated only to a request granted exclusive access; `QuoteOptions::with_worker_pools` further
    restricts allocation to a named subset
 1. `WorkerPoolRouter` fans out to the allocated pools in parallel

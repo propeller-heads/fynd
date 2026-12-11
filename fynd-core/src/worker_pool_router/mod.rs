@@ -27,6 +27,7 @@ mod instrumentation;
 mod log_capture;
 
 use std::{
+    borrow::Cow,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -552,6 +553,29 @@ impl WorkerPoolRouter {
         self.solver_pools.len()
     }
 
+    /// `request` with its `max_gas` lowered to the config's `max_transaction_gas`, so a route
+    /// estimated above the chain's limit is dropped like one above the request's own `max_gas`.
+    /// A request with no `max_gas` gets the cap; one with a lower or equal `max_gas` keeps its
+    /// own. Returns `Cow::Owned` exactly when it lowered `max_gas`.
+    fn cap_max_gas<'a>(&self, request: &'a QuoteRequest) -> Cow<'a, QuoteRequest> {
+        let Some(max_transaction_gas) = self.config.max_transaction_gas() else {
+            return Cow::Borrowed(request);
+        };
+        let max_transaction_gas = BigUint::from(max_transaction_gas.get());
+        if request
+            .options()
+            .max_gas()
+            .is_some_and(|max_gas| *max_gas <= max_transaction_gas)
+        {
+            return Cow::Borrowed(request);
+        }
+        let options = request
+            .options()
+            .clone()
+            .with_max_gas(max_transaction_gas);
+        Cow::Owned(QuoteRequest::new(request.orders().to_vec(), options))
+    }
+
     /// Fans the request out to its worker pools and returns every order's ranked candidates.
     ///
     /// Performs everything [`Self::quote`] does except encoding and final assembly: allocation,
@@ -566,6 +590,9 @@ impl WorkerPoolRouter {
         request: &QuoteRequest,
         access: ExclusiveAccess,
     ) -> Result<RankedQuotes, SolveError> {
+        let request = self.cap_max_gas(request);
+        let max_gas_capped = matches!(request, Cow::Owned(_));
+        let request = request.as_ref();
         let start = Instant::now();
         let deadline = start + self.effective_timeout(request.options());
         let min_responses = request
@@ -686,6 +713,12 @@ impl WorkerPoolRouter {
                 } else {
                     self.rank_quotes(responses, request.options())
                 }
+            })
+            .map(|mut ranked| {
+                if max_gas_capped {
+                    blame_max_transaction_gas(&mut ranked);
+                }
+                ranked
             })
             .collect();
 
@@ -1582,6 +1615,16 @@ fn aggregate_no_route_cause(failed_solvers: &[(String, SolveError)]) -> Option<S
     )
 }
 
+/// Blames the router's `max_transaction_gas`, not the request's own `max_gas`, for an order whose
+/// every quote was over it. For a request whose `max_gas` the cap lowered.
+fn blame_max_transaction_gas(quotes: &mut [OrderQuote]) {
+    for quote in quotes {
+        if matches!(quote.no_route_cause(), Some(SolveError::MaxGasExceeded)) {
+            quote.set_no_route_cause(Some(SolveError::MaxTransactionGasExceeded));
+        }
+    }
+}
+
 fn lowest_tier_cause<'a>(causes: impl Iterator<Item = &'a SolveError>) -> Option<SolveError> {
     causes
         .min_by_key(|error| cause_tier(error))
@@ -1598,9 +1641,12 @@ fn cause_tier(error: &SolveError) -> u8 {
             NoPathReason::NoGraphPath => 3,
         },
         // A rejected route says the market had a route and this deployment could not price it,
-        // which is more specific than "no path" and worth surfacing over it.
-        SolveError::RouteRejected { .. } => 1,
-        SolveError::InsufficientLiquidity { .. } | SolveError::MaxGasExceeded => 2,
+        // which is more specific than "no path" and worth surfacing over it. A route over the gas
+        // limit was found too, and dropped as unusable.
+        SolveError::RouteRejected { .. } |
+        SolveError::MaxGasExceeded |
+        SolveError::MaxTransactionGasExceeded => 1,
+        SolveError::InsufficientLiquidity { .. } => 2,
         SolveError::MissingData(_) |
         SolveError::MarketDataStale { .. } |
         SolveError::ComputationFailed(_) |
@@ -1732,9 +1778,12 @@ fn derive_strategy(quote: &OrderQuote) -> Strategy {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
+    use std::{
+        num::NonZeroU64,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
     };
 
     use rstest::rstest;
@@ -1881,6 +1930,15 @@ mod tests {
     }
 
     fn make_single_quote_on(protocol: &str, amount_out_net_gas: u64) -> SingleOrderQuote {
+        make_single_quote_with_gas(protocol, amount_out_net_gas, 100_000)
+    }
+
+    /// A one-swap quote on `protocol` netting `amount_out_net_gas`, estimated at `gas_estimate`.
+    fn make_single_quote_with_gas(
+        protocol: &str,
+        amount_out_net_gas: u64,
+        gas_estimate: u64,
+    ) -> SingleOrderQuote {
         let make_token = |addr: Address| Token {
             address: addr,
             symbol: "T".to_string(),
@@ -1917,7 +1975,7 @@ mod tests {
             QuoteStatus::Success,
             BigUint::from(1000u64),
             BigUint::from(990u64),
-            BigUint::from(100_000u64),
+            BigUint::from(gas_estimate),
             BigUint::from(amount_out_net_gas),
             BlockInfo::new(1, "0x123".to_string(), 1000),
             "test".to_string(),
@@ -3002,6 +3060,92 @@ mod tests {
         }
     }
 
+    /// The router's `max_transaction_gas` caps each request's `max_gas`: of a quote at 300k gas
+    /// netting 950 and one at 100k netting 800, the cap decides which may win, and a lower request
+    /// `max_gas` still applies. An order with every quote over the limit reports which limit it
+    /// was: `MaxTransactionGasExceeded` for the cap, `MaxGasExceeded` for the request's own.
+    #[rstest]
+    #[case::no_cap(None, None, Ok(950))]
+    #[case::cap_drops_the_heavier_route(Some(200_000), None, Ok(800))]
+    #[case::route_at_the_cap(Some(300_000), None, Ok(950))]
+    #[case::cap_below_request_max_gas(Some(200_000), Some(500_000), Ok(800))]
+    #[case::request_max_gas_below_cap(Some(250_000), Some(150_000), Ok(800))]
+    #[case::every_route_over_the_cap(Some(50_000), None, Err("max_transaction_gas_exceeded"))]
+    #[case::every_route_over_the_cap_below_request_max_gas(
+        Some(50_000),
+        Some(500_000),
+        Err("max_transaction_gas_exceeded")
+    )]
+    #[case::every_route_over_request_max_gas_below_cap(
+        Some(250_000),
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
+    #[case::every_route_over_request_max_gas_without_cap(
+        None,
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
+    #[case::every_route_over_request_max_gas_equal_to_cap(
+        Some(50_000),
+        Some(50_000),
+        Err("max_gas_exceeded")
+    )]
+    #[tokio::test]
+    async fn test_max_transaction_gas(
+        #[case] max_transaction_gas: Option<u64>,
+        #[case] request_max_gas: Option<u64>,
+        #[case] expected: Result<u64, &str>,
+    ) {
+        let (heavy_pool, heavy_worker) = create_mock_worker_pool(
+            "heavy",
+            Ok(make_single_quote_with_gas("uniswap_v2", 950, 300_000)),
+            0,
+        );
+        let (light_pool, light_worker) = create_mock_worker_pool(
+            "light",
+            Ok(make_single_quote_with_gas("uniswap_v2", 800, 100_000)),
+            0,
+        );
+        let mut config = WorkerPoolRouterConfig::default().with_min_responses(2);
+        if let Some(max_transaction_gas) = max_transaction_gas {
+            let max_transaction_gas = NonZeroU64::new(max_transaction_gas)
+                .expect("cases never pass a zero max_transaction_gas");
+            config = config.with_max_transaction_gas(max_transaction_gas);
+        }
+        let worker_router =
+            WorkerPoolRouter::new(vec![heavy_pool, light_pool], config, default_encoder());
+        let mut options = QuoteOptions::default();
+        if let Some(max_gas) = request_max_gas {
+            options = options.with_max_gas(BigUint::from(max_gas));
+        }
+
+        let quote = worker_router
+            .quote(QuoteRequest::new(vec![make_order()], options), ExclusiveAccess::Denied)
+            .await
+            .expect("quote");
+
+        let order = &quote.orders()[0];
+        match expected {
+            Ok(amount_out_net_gas) => {
+                assert_eq!(order.status(), QuoteStatus::Success);
+                assert_eq!(*order.amount_out_net_gas(), BigUint::from(amount_out_net_gas));
+            }
+            Err(cause) => {
+                assert_eq!(order.status(), QuoteStatus::NoRouteFound);
+                assert_eq!(
+                    order
+                        .no_route_cause()
+                        .map(SolveError::label),
+                    Some(cause)
+                );
+            }
+        }
+        drop(worker_router);
+        heavy_worker.abort();
+        light_worker.abort();
+    }
+
     #[tokio::test]
     async fn test_router_captures_solver_errors() {
         // Pool that returns an error
@@ -3263,6 +3407,36 @@ mod tests {
         let result = worker_router.rank_quotes(&responses, &options);
         assert_eq!(result[0].status(), QuoteStatus::NoRouteFound);
         assert!(matches!(result[0].no_route_cause(), Some(SolveError::MaxGasExceeded)));
+    }
+
+    /// A route over `max_gas` was found and dropped, so it is reported over a pool's insufficient
+    /// liquidity, which it ties with otherwise and loses to as the cause listed last.
+    #[test]
+    fn test_rank_quotes_max_gas_exceeded_outranks_insufficient_liquidity() {
+        let responses = OrderResponses {
+            order_id: "o1".to_string(),
+            quotes: vec![worker_quote((
+                "heavy".to_string(),
+                make_single_quote_with_gas("uniswap_v2", 950, 300_000)
+                    .order()
+                    .clone(),
+            ))],
+            failed_solvers: vec![(
+                "shallow".to_string(),
+                SolveError::insufficient_liquidity(BigUint::from(1_000u64), BigUint::from(1u64)),
+            )],
+        };
+        let options = QuoteOptions::default().with_max_gas(BigUint::from(100_000u64));
+        let worker_router =
+            WorkerPoolRouter::new(vec![], WorkerPoolRouterConfig::default(), default_encoder());
+
+        let result = worker_router.rank_quotes(&responses, &options);
+
+        assert!(
+            matches!(result[0].no_route_cause(), Some(SolveError::MaxGasExceeded)),
+            "{:?}",
+            result[0].no_route_cause()
+        );
     }
 
     #[test]

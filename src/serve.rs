@@ -369,6 +369,9 @@ async fn setup_solver(
             .hosted_swagger_url(args.hosted_swagger_url.clone())
             .collector_url(args.collector_url.clone());
 
+    if let Some(max_transaction_gas) = args.max_transaction_gas {
+        builder = builder.max_transaction_gas(max_transaction_gas);
+    }
     if args.disable_tls {
         builder = builder.disable_tls();
     }

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    num::NonZeroU64,
     sync::Arc,
     time::Duration,
 };
@@ -227,6 +228,15 @@ impl FyndRPCBuilder {
         self.fynd_builder = self
             .fynd_builder
             .encoding_retry_budget(budget);
+        self
+    }
+
+    /// Caps every request's `max_gas` at `max_transaction_gas`, so no quote is served with a gas
+    /// estimate above it: the chain's per-transaction gas limit plus a margin. No cap by default.
+    pub fn max_transaction_gas(mut self, max_transaction_gas: NonZeroU64) -> Self {
+        self.fynd_builder = self
+            .fynd_builder
+            .max_transaction_gas(max_transaction_gas);
         self
     }
 
