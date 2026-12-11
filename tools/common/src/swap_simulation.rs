@@ -32,6 +32,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use fynd_core::simulation::{
     decode_error, reason_from_frame,
+    simulator::SIMULATION_FUNDING_VALUE,
     token_layout::{discover_layout, TokenLayout},
 };
 use num_bigint::BigUint;
@@ -510,8 +511,6 @@ impl EthCallRunner {
     /// balance token only the ETH balance override is needed.
     async fn build_overrides(&self, swap: &SwapCall<'_>) -> anyhow::Result<StateOverride> {
         let SwapCall { token_in, spender, .. } = *swap;
-        // Use MAX >> 1: avoids triggering tokens that pack metadata into bit 255 (e.g. USDC).
-        let max_val = B256::from(U256::MAX >> 1);
         let eth_balance = U256::MAX >> 1;
 
         let mut overrides = StateOverride::default();
@@ -527,8 +526,14 @@ impl EthCallRunner {
             let layout = self.layout(token_in, spender).await?;
 
             let mut state_diff = B256HashMap::default();
-            state_diff.insert(layout.balance_slot(self.sender), max_val);
-            state_diff.insert(layout.allowance_slot(self.sender, spender), max_val);
+            state_diff.insert(
+                layout.balance_slot(self.sender),
+                B256::from(layout.balance_word(SIMULATION_FUNDING_VALUE)),
+            );
+            state_diff.insert(
+                layout.allowance_slot(self.sender, spender),
+                B256::from(SIMULATION_FUNDING_VALUE),
+            );
 
             // A proxy keeps its balances somewhere other than the address the swap calls, so the
             // write goes to the contract discovery named rather than to the token.
