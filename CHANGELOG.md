@@ -4,17 +4,17 @@
 
 ### Features
 
-- Cap every request's `max_gas` at a router-level maximum transaction gas. Requests with no `max_gas`, or a higher one, get the cap; requests with a lower `max_gas` keep their own. Routes estimated above the cap are dropped, the best route under it is returned, and an order with no route left reports an error. Set it with `--max-transaction-gas` / `MAX_TRANSACTION_GAS`, `FyndRPCBuilder::max_transaction_gas`, `FyndBuilder::max_transaction_gas` or `WorkerPoolRouterConfig::with_max_transaction_gas`. The value must be non-zero. Set it to the chain's per-transaction gas limit plus a margin, since gas estimates are rough. When unset, nothing changes. ([28a4c48](https://github.com/propeller-heads/fynd/commit/28a4c48350ebd9b4513e7604f75702a178d17f0b))
-- Report orders whose routes all exceed the router's transaction gas cap as `MaxTransactionGasExceeded` (`MAX_TRANSACTION_GAS_EXCEEDED`, `route/max_transaction_gas_exceeded`) instead of `MaxGasExceeded`, so they can be told apart from hitting your own `max_gas`. ([3f82f9b](https://github.com/propeller-heads/fynd/commit/3f82f9bc1e78355a52aa70afbeab41d9c2b34393))
+- Cap every request's `max_gas` at a router-level `max_transaction_gas`. Requests with no `max_gas`, or a higher one, get the cap, and requests with a lower `max_gas` keep their own. Routes estimated above the cap are dropped, the best remaining route is returned, and an order with no route left reports `max_gas_exceeded`. Set it with `--max-transaction-gas` / `MAX_TRANSACTION_GAS`, `FyndRPCBuilder::max_transaction_gas`, `FyndBuilder::max_transaction_gas` or `WorkerPoolRouterConfig::with_max_transaction_gas`. A value of 0 is rejected. Set it to the chain's per-transaction gas limit plus a margin, since gas estimates are rough. Nothing changes when it is unset. ([28a4c48](https://github.com/propeller-heads/fynd/commit/28a4c48350ebd9b4513e7604f75702a178d17f0b))
+- Report `MaxTransactionGasExceeded` (`MAX_TRANSACTION_GAS_EXCEEDED`, `route/max_transaction_gas_exceeded`) when every route for an order is over the router's `max_transaction_gas`, instead of `MaxGasExceeded`. ([3f82f9b](https://github.com/propeller-heads/fynd/commit/3f82f9bc1e78355a52aa70afbeab41d9c2b34393))
 
 ### Bug Fixes
 
 - Report `max_transaction_gas_exceeded` only when the cap actually lowered the request's `max_gas`. A client that sets `max_gas` to the same value as the cap now gets `max_gas_exceeded`. ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
-- Rank a route dropped for exceeding the gas limit above insufficient liquidity when choosing which error to report, since a route was found but rejected as unusable. ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
+- Rank routes over the gas limit alongside other rejected routes, above insufficient liquidity, since a route was found but dropped as unusable. ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
 
 ### Other
 
-- Clarify in the `max_gas` docs that it is a limit in gas units compared against the route's gas estimate, not a cost, and that it applies to a quote. ([28a4c48](https://github.com/propeller-heads/fynd/commit/28a4c48350ebd9b4513e7604f75702a178d17f0b)) ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
+- Clarify in the `max_gas` docs that it is a quote limit in gas units, compared with the route's gas estimate rather than a cost. ([28a4c48](https://github.com/propeller-heads/fynd/commit/28a4c48350ebd9b4513e7604f75702a178d17f0b)) ([d60d619](https://github.com/propeller-heads/fynd/commit/d60d61987aa9a5ea6b82fb16d283e8ad9fb23ecd))
 
 
 ## [0.129.6](https://github.com/propeller-heads/fynd/compare/0.129.5...0.129.6) (2026-12-03)
