@@ -47,7 +47,10 @@ use tycho_execution::encoding::{
     evm::gas_estimator::estimate_gas_usage,
     models::{Solution, Strategy},
 };
-use tycho_simulation::tycho_common::Bytes;
+use tycho_simulation::tycho_common::{
+    models::{Chain, NativeAsset},
+    Bytes,
+};
 
 use crate::{
     bps,
@@ -602,6 +605,9 @@ impl WorkerPoolRouter {
 
         if self.solver_pools.is_empty() {
             return Err(SolveError::Internal("no solver pools configured".to_string()));
+        }
+        if let Some(error) = unsupported_native_token(self.encoder.chain(), request.orders()) {
+            return Err(error);
         }
 
         let mut params = SolveParams::default()
@@ -1615,6 +1621,22 @@ fn aggregate_no_route_cause(failed_solvers: &[(String, SolveError)]) -> Option<S
     )
 }
 
+/// The error for a request with an order that names a native token the router cannot settle yet:
+/// one that shares its balance with a routable token, such as Arc's native USDC. The request
+/// fails whole, like one whose worker pool allowlist is invalid, before any worker pool solves it.
+fn unsupported_native_token(chain: Chain, orders: &[Order]) -> Option<SolveError> {
+    let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
+        return None;
+    };
+    orders
+        .iter()
+        .any(|order| *order.token_in() == native.address || *order.token_out() == native.address)
+        .then(|| SolveError::UnsupportedNativeToken {
+            native: native.address,
+            routable: routable.address,
+        })
+}
+
 /// Blames the router's `max_transaction_gas`, not the request's own `max_gas`, for an order whose
 /// every quote was over it. For a request whose `max_gas` the cap lowered.
 fn blame_max_transaction_gas(quotes: &mut [OrderQuote]) {
@@ -1657,6 +1679,7 @@ fn cause_tier(error: &SolveError) -> u8 {
         SolveError::Internal(_) |
         SolveError::InvalidWorkerPools(_) |
         SolveError::InvalidOrder(_) |
+        SolveError::UnsupportedNativeToken { .. } |
         SolveError::FailedEncoding(_) |
         SolveError::EncodingUnavailable(_) |
         SolveError::PriceCheckFailed { .. } => 5,

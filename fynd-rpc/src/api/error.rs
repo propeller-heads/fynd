@@ -122,6 +122,7 @@ pub(crate) fn solve_error_code(err: &SolveError) -> &'static str {
         SolveError::MaxGasExceeded => "MAX_GAS_EXCEEDED",
         SolveError::MaxTransactionGasExceeded => "MAX_TRANSACTION_GAS_EXCEEDED",
         SolveError::RequiredTokensNotSupported => "REQUIRED_TOKENS_NOT_SUPPORTED",
+        SolveError::UnsupportedNativeToken { .. } => "UNSUPPORTED_NATIVE_TOKEN",
         SolveError::MissingData(_) => "MISSING_DATA",
         SolveError::SimulationFailed(_) => "SIMULATION_FAILED",
         other => {
