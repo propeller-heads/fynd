@@ -296,7 +296,7 @@ Before submitting the swap transaction, the `token_in` must be spendable by the 
 1. **`transfer_from` (default) — standard ERC-20 approval.** Call `approve(router_address, amount)` on the `token_in` contract, granting the Fynd router an allowance ≥ `amount_in`. The router pulls the exact `amount_in` at execution. If `/v1/info` reports a `to_address` that differs from `router_address`, approve `to_address` instead: it pulls the funds and forwards the swap to the router.
 2. **`transfer_from_permit2` — gasless Permit2 signature.** Sign a `PermitSingle` off-chain and pass it via `encoding_options.permit` + `permit2_signature`. No on-chain `approve()` to the router is needed, **but the token must first be approved to the Permit2 contract** (`permit2_address`), not the router. The permit's `spender` is the `to_address` from `/v1/info` (`router_address` on older servers). See [Encoding Options](../guides/encoding-options.md) for the full Permit2 flow.
 
-**Native-token sells skip approval entirely.** If `token_in` is the zero address (`0x0000000000000000000000000000000000000000`), the router wraps native ETH/BNB/POL for you — no approval needed.
+**Native-token sells skip approval entirely.** If `token_in` is the zero address (`0x0000000000000000000000000000000000000000`), the router wraps native ETH/BNB/POL for you — no approval needed. Arc's native USDC is not supported yet (see [Native token swaps](#native-token-swaps)).
 
 Quick approval with `cast` (Foundry) — for the default `transfer_from` path:
 
@@ -493,6 +493,8 @@ A request to `/v1/{chain}/…` for a chain that isn't configured returns `404` w
 
 Use the zero address (`0x0000000000000000000000000000000000000000`) as `token_in` or `token_out` to swap the chain's native gas token (ETH on Ethereum/Base/Arbitrum/Unichain/Robinhood Chain, BNB on BSC, POL on Polygon, HYPE on Elysium). Native-token `token_in` skips the approval step — the router wraps native gas for you.
 
+On Arc, native USDC is not supported yet. It shares one balance with the ERC-20 USDC at `0x3600000000000000000000000000000000000000`, so name `0x3600…` instead and approve it like any other `token_in`. A request with an order that names the zero address on Arc fails with a `422` and the code `UNSUPPORTED_NATIVE_TOKEN`.
+
 ## API key limits by tier
 
 Your API key belongs to a **plan** that sets your rate limit. Limits are enforced per key by a token-bucket limiter at the gateway.
@@ -545,6 +547,8 @@ A `400` carries a `code` naming what to fix. `BAD_REQUEST` means the body did no
 | `REQUIRED_TOKEN_EXCLUDED` | A token is in both `route_filter.require_tokens` and `route_filter.exclude_tokens` |
 
 A `422` with `REQUIRED_TOKENS_NOT_SUPPORTED` means `route_filter.require_tokens` was set and no solver pool serving the request supports it; drop the filter or use a deployment that runs `most_liquid` or `water_fill`.
+
+A `422` with `UNSUPPORTED_NATIVE_TOKEN` means an order names a native token the router cannot settle yet: Arc's native USDC. Name the ERC-20 USDC at `0x3600…` instead; it holds the same funds.
 
 A `200` with `orders[0].status: "no_route_found"` is **not** an HTTP error — it means the solver ran but couldn't find a profitable route for the pair at the requested size. Check `/v1/{chain}/health` (`last_update_ms: 0` means the Tycho stream isn't delivering live state yet), try a different token pair or size, or confirm the tokens have [Tycho-indexed liquidity](https://docs.propellerheads.xyz/tycho) on that chain.
 

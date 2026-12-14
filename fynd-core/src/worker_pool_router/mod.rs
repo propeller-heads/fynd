@@ -47,7 +47,10 @@ use tycho_execution::encoding::{
     evm::gas_estimator::estimate_gas_usage,
     models::{Solution, Strategy},
 };
-use tycho_simulation::tycho_common::Bytes;
+use tycho_simulation::tycho_common::{
+    models::{Chain, NativeAsset},
+    Bytes,
+};
 
 use crate::{
     bps,
@@ -603,6 +606,7 @@ impl WorkerPoolRouter {
         if self.solver_pools.is_empty() {
             return Err(SolveError::Internal("no solver pools configured".to_string()));
         }
+        check_native_tokens(self.encoder.chain(), request.orders())?;
 
         let mut params = SolveParams::default()
             .with_route_filter(request.options().route_filter().clone())
@@ -1615,6 +1619,24 @@ fn aggregate_no_route_cause(failed_solvers: &[(String, SolveError)]) -> Option<S
     )
 }
 
+/// Fails a request with an order that names a native token the Tycho router cannot settle yet:
+/// one that shares its balance with a routable token, such as Arc's native USDC. The request
+/// fails whole, like one whose worker pool allowlist is invalid, before any worker pool solves it.
+fn check_native_tokens(chain: Chain, orders: &[Order]) -> Result<(), SolveError> {
+    let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
+        return Ok(());
+    };
+    let names_native =
+        |order: &Order| *order.token_in() == native.address || *order.token_out() == native.address;
+    if orders.iter().any(names_native) {
+        return Err(SolveError::UnsupportedNativeToken {
+            native: native.address,
+            routable: routable.address,
+        });
+    }
+    Ok(())
+}
+
 /// Blames the router's `max_transaction_gas`, not the request's own `max_gas`, for an order whose
 /// every quote was over it. For a request whose `max_gas` the cap lowered.
 fn blame_max_transaction_gas(quotes: &mut [OrderQuote]) {
@@ -1657,6 +1679,7 @@ fn cause_tier(error: &SolveError) -> u8 {
         SolveError::Internal(_) |
         SolveError::InvalidWorkerPools(_) |
         SolveError::InvalidOrder(_) |
+        SolveError::UnsupportedNativeToken { .. } |
         SolveError::FailedEncoding(_) |
         SolveError::EncodingUnavailable(_) |
         SolveError::PriceCheckFailed { .. } => 5,
@@ -4921,6 +4944,89 @@ mod tests {
         let expected = has_derived_data.then_some(prices);
         assert_eq!(ranked.token_prices().as_deref(), expected.as_ref());
         worker.abort();
+    }
+
+    /// The zero address: every chain's native token.
+    fn native() -> Address {
+        make_address(0x00)
+    }
+
+    /// Arc's ERC-20 USDC, which shares its balance with Arc's native USDC.
+    fn arc_usdc() -> Address {
+        Address::from("0x3600000000000000000000000000000000000000")
+    }
+
+    /// Solves one order per token pair on `chain`, and counts the orders a worker pool received.
+    async fn solve_token_pairs(
+        chain: Chain,
+        token_pairs: Vec<(Address, Address)>,
+    ) -> (Result<RankedQuotes, SolveError>, usize) {
+        let (pool, worker, received) =
+            create_counting_mock_worker_pool("a", Ok(make_single_quote(950)), 0);
+        let registry = SwapEncoderRegistry::new(chain)
+            .add_default_encoders(None)
+            .expect("default encoders should always succeed");
+        let encoder = Encoder::new(chain, registry).expect("the chain has a router to encode for");
+        let worker_router =
+            WorkerPoolRouter::new(vec![pool], WorkerPoolRouterConfig::default(), encoder);
+        let orders = token_pairs
+            .into_iter()
+            .map(|(token_in, token_out)| {
+                Order::new(token_in, token_out, BigUint::from(1000u64), OrderSide::Sell, native())
+            })
+            .collect();
+
+        let result = worker_router
+            .solve(&QuoteRequest::new(orders, QuoteOptions::default()), ExclusiveAccess::Denied)
+            .await;
+
+        worker.abort();
+        (result, received.load(Ordering::SeqCst))
+    }
+
+    /// Arc's native USDC shares its balance with the ERC-20 at `0x3600`, so a request with an
+    /// order naming it on either side fails before any worker pool solves it.
+    #[rstest]
+    #[case::native_in(vec![(native(), make_address(0x02))])]
+    #[case::native_out(vec![(make_address(0x02), native())])]
+    #[case::native_to_erc20_usdc(vec![(native(), arc_usdc())])]
+    #[case::one_native_order_in_a_batch(vec![
+        (arc_usdc(), make_address(0x02)),
+        (native(), make_address(0x02)),
+    ])]
+    #[tokio::test]
+    async fn test_solve_arc_native_usdc(#[case] token_pairs: Vec<(Address, Address)>) {
+        let (result, received) = solve_token_pairs(Chain::Arc, token_pairs).await;
+
+        assert_eq!(
+            result
+                .as_ref()
+                .err()
+                .map(SolveError::label),
+            Some("unsupported_native_token")
+        );
+        assert_eq!(received, 0);
+    }
+
+    /// Arc's ERC-20 USDC is solved as usual, and so is Ethereum's native ETH, which has a wrapper.
+    #[rstest]
+    #[case::arc_erc20_usdc(Chain::Arc, (arc_usdc(), make_address(0x02)))]
+    #[case::ethereum_native_in(Chain::Ethereum, (native(), make_address(0x02)))]
+    #[tokio::test]
+    async fn test_solve_arc_erc20_usdc_and_ethereum_native(
+        #[case] chain: Chain,
+        #[case] token_pair: (Address, Address),
+    ) {
+        let (result, received) = solve_token_pairs(chain, vec![token_pair]).await;
+
+        assert_eq!(
+            result
+                .as_ref()
+                .err()
+                .map(SolveError::label),
+            None
+        );
+        assert_eq!(received, 1);
     }
 
     fn requiring_tokens_request(order_count: usize) -> QuoteRequest {

@@ -457,6 +457,7 @@ fn error_label(error: &SolveError) -> &'static str {
         SolveError::MaxGasExceeded => "max gas exceeded",
         SolveError::MaxTransactionGasExceeded => "max transaction gas exceeded",
         SolveError::RequiredTokensNotSupported => "required tokens not supported",
+        SolveError::UnsupportedNativeToken { .. } => "unsupported native token",
         SolveError::MissingData(_) => "missing data",
         SolveError::SimulationFailed(_) => "simulation failed",
         // `SolveError` is `#[non_exhaustive]`; a variant added upstream lands here.

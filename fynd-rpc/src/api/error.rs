@@ -122,6 +122,7 @@ pub(crate) fn solve_error_code(err: &SolveError) -> &'static str {
         SolveError::MaxGasExceeded => "MAX_GAS_EXCEEDED",
         SolveError::MaxTransactionGasExceeded => "MAX_TRANSACTION_GAS_EXCEEDED",
         SolveError::RequiredTokensNotSupported => "REQUIRED_TOKENS_NOT_SUPPORTED",
+        SolveError::UnsupportedNativeToken { .. } => "UNSUPPORTED_NATIVE_TOKEN",
         SolveError::MissingData(_) => "MISSING_DATA",
         SolveError::SimulationFailed(_) => "SIMULATION_FAILED",
         other => {
@@ -292,6 +293,23 @@ mod tests {
         let (status, body) = json_body(ApiError::SolveFailed(err)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["code"], "STALE_DATA");
+    }
+
+    #[actix_web::test]
+    async fn test_unsupported_native_token_via_solve_failed() {
+        let err = SolveError::UnsupportedNativeToken {
+            native: [0u8; 20].into(),
+            routable: "0x3600000000000000000000000000000000000000".into(),
+        };
+        let (status, body) = json_body(ApiError::SolveFailed(err)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], "UNSUPPORTED_NATIVE_TOKEN");
+        assert_eq!(
+            body["error"],
+            "solve failed: native token 0x0000000000000000000000000000000000000000 is not \
+             supported on this chain yet: use 0x3600000000000000000000000000000000000000, which \
+             shares its balance"
+        );
     }
 
     #[actix_web::test]

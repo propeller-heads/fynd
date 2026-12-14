@@ -2366,10 +2366,9 @@ mod tests {
     }
 
     /// Arc's native gas asset sits at the zero address, with 18 decimals; its routable ERC-20 at
-    /// `0x3600…` has 6. Tycho streams no wrapper component for a shared-balance chain and nothing
-    /// here aliases the zero address to the routable token, so an order for it finds no route,
-    /// rather than a quote that mixes the two decimal scales. The routable token's own quote
-    /// charges gas at the native scale.
+    /// `0x3600…` has 6, and the two share one balance. The router cannot settle the native side
+    /// yet, so an order for the zero address is rejected as an unsupported native token. The
+    /// routable token's own quote charges gas at the native scale.
     #[cfg(feature = "test-utils")]
     #[tokio::test]
     async fn test_arc_native_address_quote() {
@@ -2436,14 +2435,18 @@ mod tests {
             solver.quote(QuoteRequest::new(vec![order], QuoteOptions::default()))
         };
 
-        let native = quote_one(&Address::zero(20), 1_000_000)
-            .await
-            .unwrap();
+        let native = quote_one(&Address::zero(20), 1_000_000).await;
         let routable = quote_one(&usdc.address, 1_000_000)
             .await
             .unwrap();
 
-        assert_eq!(native.orders()[0].status(), QuoteStatus::NoRouteFound);
+        assert_eq!(
+            native
+                .as_ref()
+                .err()
+                .map(|error| error.label()),
+            Some("unsupported_native_token")
+        );
         let routable = &routable.orders()[0];
         assert_eq!(routable.status(), QuoteStatus::Success);
         // One USDC buys 0.5 X (5 * 10^17 raw units), so X is priced at 0.5 raw units per native
