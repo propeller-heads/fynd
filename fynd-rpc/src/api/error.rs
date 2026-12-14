@@ -304,10 +304,12 @@ mod tests {
         let (status, body) = json_body(ApiError::SolveFailed(err)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["code"], "UNSUPPORTED_NATIVE_TOKEN");
-        let message = body["error"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(message.contains("0x3600000000000000000000000000000000000000"), "{message}");
+        assert_eq!(
+            body["error"],
+            "solve failed: native token 0x0000000000000000000000000000000000000000 is not \
+             supported on this chain yet: use 0x3600000000000000000000000000000000000000, which \
+             shares its balance"
+        );
     }
 
     #[actix_web::test]

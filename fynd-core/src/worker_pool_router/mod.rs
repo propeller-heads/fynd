@@ -4946,73 +4946,87 @@ mod tests {
         worker.abort();
     }
 
-    /// Arc's ERC-20 USDC, which shares its balance with the native USDC at the zero address.
+    /// The zero address: every chain's native token.
+    fn native() -> Address {
+        make_address(0x00)
+    }
+
+    /// Arc's ERC-20 USDC, which shares its balance with Arc's native USDC.
     fn arc_usdc() -> Address {
         Address::from("0x3600000000000000000000000000000000000000")
     }
 
-    fn order_between(token_in: Address, token_out: Address) -> Order {
-        Order::new(token_in, token_out, BigUint::from(1000u64), OrderSide::Sell, make_address(0xAA))
-    }
-
-    fn encoder_for(chain: Chain) -> Encoder {
-        if chain == Chain::Ethereum {
-            return default_encoder();
-        }
+    /// Solves one order per token pair on `chain`, and counts the orders a worker pool received.
+    async fn solve_token_pairs(
+        chain: Chain,
+        token_pairs: Vec<(Address, Address)>,
+    ) -> (Result<RankedQuotes, SolveError>, usize) {
+        let (pool, worker, received) =
+            create_counting_mock_worker_pool("a", Ok(make_single_quote(950)), 0);
         let registry = SwapEncoderRegistry::new(chain)
             .add_default_encoders(None)
             .expect("default encoders should always succeed");
-        Encoder::new(chain, registry).expect("the chain has a router to encode for")
-    }
-
-    /// Arc's native USDC shares its balance with the ERC-20 at `0x3600`, so a request with an
-    /// order naming it on either side fails before any worker pool solves it. Ethereum's native
-    /// ETH has a wrapper, so it is solved as usual.
-    #[rstest]
-    #[case::arc_native_in(Chain::Arc, vec![(make_address(0x00), make_address(0x02))], true)]
-    #[case::arc_native_out(Chain::Arc, vec![(make_address(0x02), make_address(0x00))], true)]
-    #[case::arc_native_to_erc20_usdc(Chain::Arc, vec![(make_address(0x00), arc_usdc())], true)]
-    #[case::arc_one_native_order_in_a_batch(
-        Chain::Arc,
-        vec![(arc_usdc(), make_address(0x02)), (make_address(0x00), make_address(0x02))],
-        true
-    )]
-    #[case::arc_erc20_usdc(Chain::Arc, vec![(arc_usdc(), make_address(0x02))], false)]
-    #[case::ethereum_native_in(Chain::Ethereum, vec![(make_address(0x00), make_address(0x02))], false)]
-    #[tokio::test]
-    async fn test_solve_native_token(
-        #[case] chain: Chain,
-        #[case] token_pairs: Vec<(Address, Address)>,
-        #[case] unsupported: bool,
-    ) {
-        let (pool, worker, received) =
-            create_counting_mock_worker_pool("a", Ok(make_single_quote(950)), 0);
-        let worker_router = WorkerPoolRouter::new(
-            vec![pool],
-            WorkerPoolRouterConfig::default(),
-            encoder_for(chain),
-        );
-        let order_count = token_pairs.len();
+        let encoder = Encoder::new(chain, registry).expect("the chain has a router to encode for");
+        let worker_router =
+            WorkerPoolRouter::new(vec![pool], WorkerPoolRouterConfig::default(), encoder);
         let orders = token_pairs
             .into_iter()
-            .map(|(token_in, token_out)| order_between(token_in, token_out))
+            .map(|(token_in, token_out)| {
+                Order::new(token_in, token_out, BigUint::from(1000u64), OrderSide::Sell, native())
+            })
             .collect();
 
         let result = worker_router
             .solve(&QuoteRequest::new(orders, QuoteOptions::default()), ExclusiveAccess::Denied)
             .await;
 
-        let expected_error = unsupported.then_some("unsupported_native_token");
-        let expected_received = if unsupported { 0 } else { order_count };
+        worker.abort();
+        (result, received.load(Ordering::SeqCst))
+    }
+
+    /// Arc's native USDC shares its balance with the ERC-20 at `0x3600`, so a request with an
+    /// order naming it on either side fails before any worker pool solves it.
+    #[rstest]
+    #[case::native_in(vec![(native(), make_address(0x02))])]
+    #[case::native_out(vec![(make_address(0x02), native())])]
+    #[case::native_to_erc20_usdc(vec![(native(), arc_usdc())])]
+    #[case::one_native_order_in_a_batch(vec![
+        (arc_usdc(), make_address(0x02)),
+        (native(), make_address(0x02)),
+    ])]
+    #[tokio::test]
+    async fn test_solve_arc_native_usdc(#[case] token_pairs: Vec<(Address, Address)>) {
+        let (result, received) = solve_token_pairs(Chain::Arc, token_pairs).await;
+
         assert_eq!(
             result
                 .as_ref()
                 .err()
                 .map(SolveError::label),
-            expected_error
+            Some("unsupported_native_token")
         );
-        assert_eq!(received.load(Ordering::SeqCst), expected_received);
-        worker.abort();
+        assert_eq!(received, 0);
+    }
+
+    /// Arc's ERC-20 USDC is solved as usual, and so is Ethereum's native ETH, which has a wrapper.
+    #[rstest]
+    #[case::arc_erc20_usdc(Chain::Arc, (arc_usdc(), make_address(0x02)))]
+    #[case::ethereum_native_in(Chain::Ethereum, (native(), make_address(0x02)))]
+    #[tokio::test]
+    async fn test_solve_arc_erc20_usdc_and_ethereum_native(
+        #[case] chain: Chain,
+        #[case] token_pair: (Address, Address),
+    ) {
+        let (result, received) = solve_token_pairs(chain, vec![token_pair]).await;
+
+        assert_eq!(
+            result
+                .as_ref()
+                .err()
+                .map(SolveError::label),
+            None
+        );
+        assert_eq!(received, 1);
     }
 
     fn requiring_tokens_request(order_count: usize) -> QuoteRequest {
