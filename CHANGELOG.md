@@ -1,4 +1,11 @@
 
+## [0.129.8](https://github.com/propeller-heads/fynd/compare/0.129.7...0.129.8) (2026-12-14)
+
+### Bug Fixes
+
+* **tools:** fund the dry-run sender with a realistic token balance ([17f8c01](https://github.com/propeller-heads/fynd/commit/17f8c01196eebbb2f5056dcaf5999397b265ce83))
+
+
 ## [0.129.7](https://github.com/propeller-heads/fynd/compare/0.129.6...0.129.7) (2026-12-11)
 
 ### Features
