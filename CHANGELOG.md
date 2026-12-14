@@ -3,7 +3,7 @@
 
 ### Bug Fixes
 
-* **tools:** fund the dry-run sender with a realistic token balance ([17f8c01](https://github.com/propeller-heads/fynd/commit/17f8c01196eebbb2f5056dcaf5999397b265ce83))
+- Fix dry-run simulations reverting for tokens that overflow on very large balances, such as certain tax tokens on BSC. The dry-run sender is now funded with a realistic token balance, so these sells are no longer wrongly blamed on the PancakeSwap v2 pool. ([17f8c01](https://github.com/propeller-heads/fynd/commit/17f8c01196eebbb2f5056dcaf5999397b265ce83))
 
 
 ## [0.129.7](https://github.com/propeller-heads/fynd/compare/0.129.6...0.129.7) (2026-12-11)
