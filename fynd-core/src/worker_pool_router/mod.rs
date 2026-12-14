@@ -4946,6 +4946,76 @@ mod tests {
         worker.abort();
     }
 
+    /// Arc's ERC-20 USDC, which shares its balance with the native USDC at the zero address.
+    fn arc_usdc() -> Address {
+        Address::from("0x3600000000000000000000000000000000000000")
+    }
+
+    fn order_between(token_in: Address, token_out: Address) -> Order {
+        Order::new(token_in, token_out, BigUint::from(1000u64), OrderSide::Sell, make_address(0xAA))
+    }
+
+    #[rstest]
+    #[case::arc_native_in(Chain::Arc, make_address(0x00), make_address(0x02), true)]
+    #[case::arc_native_out(Chain::Arc, make_address(0x02), make_address(0x00), true)]
+    #[case::arc_native_to_erc20_usdc(Chain::Arc, make_address(0x00), arc_usdc(), true)]
+    #[case::arc_erc20_usdc(Chain::Arc, arc_usdc(), make_address(0x02), false)]
+    #[case::ethereum_native_in(Chain::Ethereum, make_address(0x00), make_address(0x02), false)]
+    fn test_unsupported_native_token(
+        #[case] chain: Chain,
+        #[case] token_in: Address,
+        #[case] token_out: Address,
+        #[case] rejected: bool,
+    ) {
+        let error = unsupported_native_token(chain, &[order_between(token_in, token_out)]);
+
+        match error {
+            Some(SolveError::UnsupportedNativeToken { native, routable }) => {
+                assert!(rejected, "{chain:?} must accept this order");
+                assert_eq!(native, make_address(0x00));
+                assert_eq!(routable, arc_usdc());
+            }
+            None => assert!(!rejected, "{chain:?} must reject this order"),
+            Some(other) => panic!("expected UnsupportedNativeToken, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_unsupported_native_token_in_one_order_of_a_batch() {
+        let orders = [
+            order_between(arc_usdc(), make_address(0x02)),
+            order_between(make_address(0x00), make_address(0x02)),
+        ];
+
+        let error = unsupported_native_token(Chain::Arc, &orders);
+
+        assert!(matches!(error, Some(SolveError::UnsupportedNativeToken { .. })), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn test_solve_arc_native_usdc() {
+        let (pool, worker, received) =
+            create_counting_mock_worker_pool("a", Ok(make_single_quote(950)), 0);
+        let registry = SwapEncoderRegistry::new(Chain::Arc)
+            .add_default_encoders(None)
+            .expect("default encoders should always succeed");
+        let encoder = Encoder::new(Chain::Arc, registry).expect("Arc has a router to encode for");
+        let worker_router =
+            WorkerPoolRouter::new(vec![pool], WorkerPoolRouterConfig::default(), encoder);
+        let request = QuoteRequest::new(
+            vec![order_between(make_address(0x00), make_address(0x02))],
+            QuoteOptions::default(),
+        );
+
+        let result = worker_router
+            .solve(&request, ExclusiveAccess::Denied)
+            .await;
+
+        assert!(matches!(result, Err(SolveError::UnsupportedNativeToken { .. })), "{result:?}");
+        assert_eq!(received.load(Ordering::SeqCst), 0);
+        worker.abort();
+    }
+
     fn requiring_tokens_request(order_count: usize) -> QuoteRequest {
         let route_filter = RouteConstraints::default().with_required_tokens([make_address(0x03)]);
         let orders = (0..order_count)

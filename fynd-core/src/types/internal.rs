@@ -356,6 +356,13 @@ mod tests {
     #[case(SolveError::MaxGasExceeded, "max_gas_exceeded")]
     #[case(SolveError::MaxTransactionGasExceeded, "max_transaction_gas_exceeded")]
     #[case(SolveError::RequiredTokensNotSupported, "required_tokens_not_supported")]
+    #[case(
+        SolveError::UnsupportedNativeToken {
+            native: Address::from([0u8; 20]),
+            routable: Address::from([0x36u8; 20]),
+        },
+        "unsupported_native_token"
+    )]
     #[case(SolveError::AlgorithmError("boom".to_string()), "algorithm_error")]
     #[case(SolveError::MissingData("gas".to_string()), "missing_data")]
     #[case(SolveError::SimulationFailed("revert".to_string()), "simulation_failed")]

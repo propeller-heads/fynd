@@ -191,6 +191,7 @@ mod tests {
             "CLIENT_FEE_TOO_HIGH",
             "REQUIRED_TOKEN_EXCLUDED",
             "REQUIRED_TOKENS_NOT_SUPPORTED",
+            "UNSUPPORTED_NATIVE_TOKEN",
         ] {
             assert_eq!(ErrorCode::from_server_code(code), ErrorCode::BadRequest, "{code}");
         }
