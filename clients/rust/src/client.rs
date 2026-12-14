@@ -363,7 +363,7 @@ mod erc20 {
 // ============================================================================
 
 /// Chain slugs accepted by the hosted Fynd gateway, paired with their EVM chain ID.
-const SUPPORTED_CHAINS: [(&str, u64); 7] = [
+const SUPPORTED_CHAINS: [(&str, u64); 8] = [
     ("ethereum", 1),
     ("base", 8453),
     ("arbitrum", 42161),
@@ -371,6 +371,7 @@ const SUPPORTED_CHAINS: [(&str, u64); 7] = [
     ("polygon", 137),
     ("unichain", 130),
     ("robinhood", 4663),
+    ("arc", 5042),
 ];
 
 /// Resolve a chain slug to its EVM chain ID.
@@ -459,10 +460,10 @@ impl FyndClientBuilder {
 
     /// Route requests through the hosted gateway's per-chain paths, e.g. `/v1/base/quote`.
     ///
-    /// Accepts `ethereum`, `base`, `arbitrum`, `bsc`, `polygon`, `unichain`, or `robinhood`; an
-    /// unknown slug fails at [`build`](Self::build) / [`build_quote_only`](Self::build_quote_only)
-    /// time. When unset, requests go to `{base_url}/v1/…` without a chain segment, which is what
-    /// self-hosted Fynd expects.
+    /// Accepts `ethereum`, `base`, `arbitrum`, `bsc`, `polygon`, `unichain`, `robinhood`, or `arc`;
+    /// an unknown slug fails at [`build`](Self::build) /
+    /// [`build_quote_only`](Self::build_quote_only) time. When unset, requests go to
+    /// `{base_url}/v1/…` without a chain segment, which is what self-hosted Fynd expects.
     pub fn with_chain(mut self, chain: impl Into<String>) -> Self {
         self.hosted.chain = Some(chain.into());
         self

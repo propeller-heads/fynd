@@ -485,6 +485,7 @@ Each chain is served from its own Fynd backend behind the shared gateway. Send t
 | Polygon | `polygon` | 137 | POL |
 | Unichain | `unichain` | 130 | ETH |
 | Robinhood Chain | `robinhood` | 4663 | ETH |
+| Arc | `arc` | 5042 | USDC |
 | Elysium | `elysium` | 99901 | HYPE |
 
 A request to `/v1/{chain}/…` for a chain that isn't configured returns `404` with `{"error": "unknown_chain", ...}`.
