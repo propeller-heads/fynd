@@ -296,6 +296,21 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn test_unsupported_native_token_via_solve_failed() {
+        let err = SolveError::UnsupportedNativeToken {
+            native: [0u8; 20].into(),
+            routable: "0x3600000000000000000000000000000000000000".into(),
+        };
+        let (status, body) = json_body(ApiError::SolveFailed(err)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], "UNSUPPORTED_NATIVE_TOKEN");
+        let message = body["error"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains("0x3600000000000000000000000000000000000000"), "{message}");
+    }
+
+    #[actix_web::test]
     async fn test_encoding_unavailable_returns_501() {
         let err =
             SolveError::EncodingUnavailable("no router configured for this chain".to_string());

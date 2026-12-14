@@ -61,6 +61,7 @@ describe('FyndError.fromWireError', () => {
     'CLIENT_FEE_TOO_HIGH',
     'REQUIRED_TOKEN_EXCLUDED',
     'REQUIRED_TOKENS_NOT_SUPPORTED',
+    'UNSUPPORTED_NATIVE_TOKEN',
   ])('maps validation code %s as a known, non-retryable code', (code) => {
     const err = FyndError.fromWireError({ code, error: 'invalid request' });
     expect(err.code).toBe(code);
