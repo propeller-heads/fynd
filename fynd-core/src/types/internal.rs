@@ -247,8 +247,9 @@ pub enum SolveError {
     RequiredTokensNotSupported,
 
     /// An order names the chain's native token where it shares one balance with a routable
-    /// token, such as Arc's native USDC and its ERC-20 at `0x3600…`. The router cannot settle the
-    /// native side yet, so the order has to name the routable token, which holds the same funds.
+    /// token, such as Arc's native USDC and its ERC-20 at `0x3600…`. The Tycho router cannot
+    /// settle the native side yet, so the order has to name the routable token, which holds
+    /// the same funds.
     #[error(
         "native token {native} is not supported on this chain yet: use {routable}, which shares \
          its balance"

@@ -606,9 +606,7 @@ impl WorkerPoolRouter {
         if self.solver_pools.is_empty() {
             return Err(SolveError::Internal("no solver pools configured".to_string()));
         }
-        if let Some(error) = unsupported_native_token(self.encoder.chain(), request.orders()) {
-            return Err(error);
-        }
+        check_native_tokens(self.encoder.chain(), request.orders())?;
 
         let mut params = SolveParams::default()
             .with_route_filter(request.options().route_filter().clone())
@@ -1621,20 +1619,22 @@ fn aggregate_no_route_cause(failed_solvers: &[(String, SolveError)]) -> Option<S
     )
 }
 
-/// The error for a request with an order that names a native token the router cannot settle yet:
+/// Fails a request with an order that names a native token the Tycho router cannot settle yet:
 /// one that shares its balance with a routable token, such as Arc's native USDC. The request
 /// fails whole, like one whose worker pool allowlist is invalid, before any worker pool solves it.
-fn unsupported_native_token(chain: Chain, orders: &[Order]) -> Option<SolveError> {
+fn check_native_tokens(chain: Chain, orders: &[Order]) -> Result<(), SolveError> {
     let Ok(NativeAsset::SharedBalance { native, routable }) = chain.try_native_asset() else {
-        return None;
+        return Ok(());
     };
-    orders
-        .iter()
-        .any(|order| *order.token_in() == native.address || *order.token_out() == native.address)
-        .then(|| SolveError::UnsupportedNativeToken {
+    let names_native =
+        |order: &Order| *order.token_in() == native.address || *order.token_out() == native.address;
+    if orders.iter().any(names_native) {
+        return Err(SolveError::UnsupportedNativeToken {
             native: native.address,
             routable: routable.address,
-        })
+        });
+    }
+    Ok(())
 }
 
 /// Blames the router's `max_transaction_gas`, not the request's own `max_gas`, for an order whose
