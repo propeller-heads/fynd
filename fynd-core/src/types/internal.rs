@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use num_bigint::BigUint;
 use tokio::sync::oneshot;
+use tycho_simulation::tycho_common::models::Address;
 use uuid::Uuid;
 
 use super::{quote::SolveParams, Order, SingleOrderQuote};
@@ -245,6 +246,20 @@ pub enum SolveError {
     #[error("no solver pool serving this request supports route_filter.require_tokens")]
     RequiredTokensNotSupported,
 
+    /// An order names the chain's native token where it shares one balance with a routable
+    /// token, such as Arc's native USDC and its ERC-20 at `0x3600…`. The router cannot settle the
+    /// native side yet, so the order has to name the routable token, which holds the same funds.
+    #[error(
+        "native token {native} is not supported on this chain yet: use {routable}, which shares \
+         its balance"
+    )]
+    UnsupportedNativeToken {
+        /// The native token the order named.
+        native: Address,
+        /// The routable token to name instead.
+        routable: Address,
+    },
+
     /// Data required for solving was not available (e.g. gas price, token prices).
     #[error("required data missing: {0}")]
     MissingData(String),
@@ -321,6 +336,7 @@ impl SolveError {
             SolveError::MaxGasExceeded => "max_gas_exceeded",
             SolveError::MaxTransactionGasExceeded => "max_transaction_gas_exceeded",
             SolveError::RequiredTokensNotSupported => "required_tokens_not_supported",
+            SolveError::UnsupportedNativeToken { .. } => "unsupported_native_token",
             SolveError::MissingData(_) => "missing_data",
             SolveError::SimulationFailed(_) => "simulation_failed",
         }

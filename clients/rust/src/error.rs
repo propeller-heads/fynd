@@ -13,7 +13,8 @@ pub enum ErrorCode {
     /// validation codes `NO_ORDERS`, `TOO_MANY_ORDERS`, `SAME_TOKENS`, `ZERO_AMOUNT`,
     /// `INVALID_SLIPPAGE`, `CLIENT_FEE_TOO_HIGH` and `REQUIRED_TOKEN_EXCLUDED`. Also
     /// `REQUIRED_TOKENS_NOT_SUPPORTED`: no solver pool serving the request supports
-    /// `route_filter.require_tokens`.
+    /// `route_filter.require_tokens`. And `UNSUPPORTED_NATIVE_TOKEN`: an order names a native
+    /// token the router cannot settle yet, such as Arc's native USDC.
     BadRequest,
 
     /// No swap route exists between the requested token pair.
@@ -67,7 +68,8 @@ impl ErrorCode {
             "INVALID_SLIPPAGE" |
             "CLIENT_FEE_TOO_HIGH" |
             "REQUIRED_TOKEN_EXCLUDED" |
-            "REQUIRED_TOKENS_NOT_SUPPORTED" => Self::BadRequest,
+            "REQUIRED_TOKENS_NOT_SUPPORTED" |
+            "UNSUPPORTED_NATIVE_TOKEN" => Self::BadRequest,
             "NO_ROUTE_FOUND" => Self::NoRouteFound,
             "INSUFFICIENT_LIQUIDITY" => Self::InsufficientLiquidity,
             "TIMEOUT" => Self::SolveTimeout,
