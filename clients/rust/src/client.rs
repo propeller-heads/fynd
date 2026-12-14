@@ -2410,6 +2410,7 @@ mod tests {
         assert_eq!(chain_id_for_slug("polygon").unwrap(), 137);
         assert_eq!(chain_id_for_slug("unichain").unwrap(), 130);
         assert_eq!(chain_id_for_slug("robinhood").unwrap(), 4663);
+        assert_eq!(chain_id_for_slug("arc").unwrap(), 5042);
     }
 
     #[test]
@@ -2425,6 +2426,7 @@ mod tests {
     #[rstest::rstest]
     #[case::base("base", 8453)]
     #[case::robinhood("robinhood", 4663)]
+    #[case::arc("arc", 5042)]
     fn build_quote_only_derives_chain_id_from_chain(
         #[case] chain: &str,
         #[case] expected_chain_id: u64,
