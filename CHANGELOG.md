@@ -1,4 +1,12 @@
 
+## [0.129.9](https://github.com/propeller-heads/fynd/compare/0.129.8...0.129.9) (2026-12-15)
+
+### Features
+
+* **client:** accept the arc chain slug and list Arc as a supported chain ([c71a5cf](https://github.com/propeller-heads/fynd/commit/c71a5cfa643a98cbe201dbf32a429db3f2291c3b))
+* reject Arc native USDC until the router can settle it ([7e551fb](https://github.com/propeller-heads/fynd/commit/7e551fb5484401f3d714168603d21edf23c5f419))
+
+
 ## [0.129.8](https://github.com/propeller-heads/fynd/compare/0.129.7...0.129.8) (2026-12-14)
 
 ### Bug Fixes
