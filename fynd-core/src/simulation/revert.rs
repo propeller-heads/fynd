@@ -1,10 +1,13 @@
 //! Decoding of the revert a simulated router call produces.
 //!
 //! `eth_simulateV1` reports a revert as a status flag and a message: the payload that names the
-//! error does not survive it, so a reverting quote arrives with nothing to explain it. The reason
-//! is recovered here by tracing the same call and reading the frame that actually reverted.
+//! error does not survive it, so a reverting quote arrives with nothing to explain it. The reason,
+//! and the contract that raised it, are recovered here by tracing the same call and reading the
+//! frame that actually reverted.
 
-use alloy::{rpc::types::trace::geth::CallFrame, sol, sol_types::SolInterface};
+use alloy::{
+    primitives::Address, rpc::types::trace::geth::CallFrame, sol, sol_types::SolInterface,
+};
 
 sol! {
     /// The custom errors of the `tycho-execution` version this crate pins.
@@ -227,6 +230,27 @@ pub fn reason_from_frame(frame: &CallFrame) -> Option<String> {
         return Some(format!("0x{}", alloy::hex::encode(output)));
     }
     deepest.error.clone()
+}
+
+/// The contract that raised the revert [`reason_from_frame`] reports.
+///
+/// For a delegate call this is the caller, whose address the code runs as: a proxy token's
+/// implementation reports the proxy, and an executor the router delegates to reports the router.
+///
+/// Returns `None` when the frame did not revert, or when the reporting frame has no `to`, as in
+/// a failed contract creation.
+pub fn revert_origin_from_frame(frame: &CallFrame) -> Option<Address> {
+    if !reverted(frame) {
+        return None;
+    }
+    let reporting = reporting_frame(frame);
+    if reporting
+        .typ
+        .eq_ignore_ascii_case("DELEGATECALL")
+    {
+        return Some(reporting.from);
+    }
+    reporting.to
 }
 
 /// Whether a frame reverted, either with revert data or with a plain execution error.
