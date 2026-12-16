@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use alloy::{
@@ -31,12 +32,12 @@ use alloy::{
 use anyhow::Context;
 use bytes::Bytes;
 use fynd_core::simulation::{
-    decode_error, reason_from_frame,
+    decode_error, reason_from_frame, revert_origin_from_frame,
     simulator::SIMULATION_FUNDING_VALUE,
     token_layout::{discover_layout, TokenLayout},
 };
 use num_bigint::BigUint;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::timeout};
 use tracing::warn;
 
 /// Sentinel address for the inline ETH-balance reader injected into `eth_simulateV1` state.
@@ -50,6 +51,12 @@ const ETH_BALANCE_READER_ADDR: Address = Address(alloy::primitives::FixedBytes([
 const ETH_BALANCE_READER_CODE: [u8; 10] =
     [0x33, 0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
 
+/// Budget for the trace that names a reverted swap's error and origin.
+///
+/// A slow trace only loses that diagnosis, so it must not hold up the caller, such as a verifier
+/// with a deadline per route.
+const REVERT_TRACE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// What a swap did when [`EthCallRunner::execute`] ran it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwapOutcome {
@@ -57,8 +64,10 @@ pub enum SwapOutcome {
     /// `eth_simulateV1` nor `eth_estimateGas` reported it.
     Success { amount_out: BigUint, gas: Option<u64> },
     /// The swap reverted. `reason` names the error when the revert data or a trace of the call
-    /// carries one, and holds the node's message otherwise.
-    Reverted { reason: String },
+    /// carries one, and holds the node's message otherwise. `origin` is the contract that
+    /// raised it, read from a trace of the call; `None` when no trace ran, the trace failed or
+    /// timed out, or the traced call did not revert.
+    Reverted { reason: String, origin: Option<Address> },
 }
 
 /// A swap for [`EthCallRunner::execute`]: `calldata` sent to `router` with `value` wei, selling
@@ -264,29 +273,39 @@ impl EthCallRunner {
             }
             SimulatedSwap::Reverted { return_data, message } => (return_data, message),
         };
-        if let Some(reason) = decode_error(&return_data) {
-            return Ok(SwapOutcome::Reverted { reason });
-        }
+        let decoded = decode_error(&return_data);
         // A trace runs the swap alone, without the approve call, so it would blame the allowance.
         if approves > 0 {
-            return Ok(SwapOutcome::Reverted { reason: message });
+            return Ok(SwapOutcome::Reverted { reason: decoded.unwrap_or(message), origin: None });
         }
-        let traced = self
-            .traced_revert_reason(self.swap_request(swap), overrides, block)
+        // Traced even when the revert data names the error: only the trace says which contract
+        // raised it.
+        let trace = self
+            .trace_reverted_swap(self.swap_request(swap), overrides, block)
             .await;
-        Ok(SwapOutcome::Reverted { reason: traced.unwrap_or(message) })
+        let reason = decoded
+            .or_else(|| {
+                trace
+                    .as_ref()
+                    .and_then(reason_from_frame)
+            })
+            .unwrap_or(message);
+        let origin = trace
+            .as_ref()
+            .and_then(revert_origin_from_frame);
+        Ok(SwapOutcome::Reverted { reason, origin })
     }
 
-    /// Replays a reverted swap under the call tracer, with the same overrides at the same block,
-    /// and reads the reason off the frame that reverted.
+    /// Replays a reverted swap under the call tracer, with the same overrides at the same block.
     ///
-    /// Returns `None` when the node serves no `debug_traceCall` or the trace names no reason.
-    async fn traced_revert_reason(
+    /// Returns `None` when `debug_traceCall` fails, for example on a node that does not serve it,
+    /// or takes longer than [`REVERT_TRACE_TIMEOUT`].
+    async fn trace_reverted_swap(
         &self,
         swap: TransactionRequest,
         overrides: StateOverride,
         block: B256,
-    ) -> Option<String> {
+    ) -> Option<CallFrame> {
         let options = GethDebugTracingCallOptions {
             tracing_options: GethDebugTracingOptions::default()
                 .with_tracer(GethDebugTracerType::BuiltInTracer(
@@ -296,14 +315,17 @@ impl EthCallRunner {
             state_overrides: Some(overrides),
             ..Default::default()
         };
-        match self
+        let trace = self
             .provider
-            .raw_request::<_, CallFrame>("debug_traceCall".into(), (swap, pinned(block), options))
-            .await
-        {
-            Ok(frame) => reason_from_frame(&frame),
-            Err(e) => {
+            .raw_request::<_, CallFrame>("debug_traceCall".into(), (swap, pinned(block), options));
+        match timeout(REVERT_TRACE_TIMEOUT, trace).await {
+            Ok(Ok(frame)) => Some(frame),
+            Ok(Err(e)) => {
                 warn!("debug_traceCall at block {block} failed: {e}");
+                None
+            }
+            Err(_) => {
+                warn!("debug_traceCall at block {block} took longer than {REVERT_TRACE_TIMEOUT:?}");
                 None
             }
         }
@@ -426,7 +448,7 @@ impl EthCallRunner {
             Ok(d) => d,
             Err(e) if is_revert(&e) => {
                 warn!("eth_call at block {block} reverted: {e}");
-                return Ok(SwapOutcome::Reverted { reason: revert_reason(&e) });
+                return Ok(SwapOutcome::Reverted { reason: revert_reason(&e), origin: None });
             }
             Err(e) => return Err(e).context(format!("eth_call at block {block}")),
         };
