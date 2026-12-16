@@ -570,4 +570,92 @@ mod tests {
 
         assert_eq!(reason_from_frame(&top).as_deref(), Some("execution reverted"));
     }
+
+    const ROUTER: Address = address!("0x0000000000000000000000000000000000000001");
+    const TOKEN: Address = address!("0x0000000000000000000000000000000000000002");
+    const TOKEN_IMPLEMENTATION: Address = address!("0x0000000000000000000000000000000000000003");
+    const POOL: Address = address!("0x0000000000000000000000000000000000000004");
+    const EXECUTOR: Address = address!("0x0000000000000000000000000000000000000005");
+
+    fn reverting_call(
+        typ: &str,
+        (from, to): (Address, Address),
+        output: Option<Vec<u8>>,
+        calls: Vec<CallFrame>,
+    ) -> CallFrame {
+        CallFrame { typ: typ.to_string(), from, to: Some(to), ..reverting(output, calls) }
+    }
+
+    fn token_error() -> Vec<u8> {
+        ExternalErrors::ERC20InsufficientBalance {
+            sender: ROUTER,
+            balance: U256::from(7u64),
+            needed: U256::from(9u64),
+        }
+        .abi_encode()
+    }
+
+    /// The router bubbles a token's error up, so the top frame carries the same data as the
+    /// token's: the origin is still the token, the contract of the deepest frame that carries it.
+    #[test]
+    fn test_revert_origin_from_frame_token_under_router() {
+        let token = reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![token]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+    }
+
+    /// A proxy token reverts in its implementation's code. The token is the proxy, the
+    /// delegate call's caller, not the implementation it ran.
+    #[test]
+    fn test_revert_origin_from_frame_proxy_token() {
+        let implementation = reverting_call(
+            "DELEGATECALL",
+            (TOKEN, TOKEN_IMPLEMENTATION),
+            Some(token_error()),
+            vec![],
+        );
+        let proxy =
+            reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![implementation]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![proxy]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+    }
+
+    /// The origin is the contract of the frame the reason comes from: a bare child below the one
+    /// with data does not take over.
+    #[test]
+    fn test_revert_origin_from_frame_bare_child() {
+        let bare = reverting_call("CALL", (TOKEN, TOKEN_IMPLEMENTATION), None, vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, TOKEN), Some(token_error()), vec![bare]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+    }
+
+    /// No frame carries revert data, as when a pool runs out of gas: the origin is the deepest
+    /// frame that reverted.
+    #[test]
+    fn test_revert_origin_from_frame_no_revert_data() {
+        let pool = reverting_call("CALL", (ROUTER, POOL), None, vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![pool]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(POOL));
+    }
+
+    /// The router runs an executor by delegate call, so an executor that reverts with no data
+    /// reports the router.
+    #[test]
+    fn test_revert_origin_from_frame_bare_delegate_call() {
+        let executor = reverting_call("DELEGATECALL", (ROUTER, EXECUTOR), None, vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![executor]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(ROUTER));
+    }
+
+    #[test]
+    fn test_revert_origin_from_frame_of_a_call_that_did_not_revert() {
+        let top = CallFrame { to: Some(ROUTER), ..frame(None, None, vec![]) };
+
+        assert_eq!(revert_origin_from_frame(&top), None);
+    }
 }

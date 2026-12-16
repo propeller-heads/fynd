@@ -751,6 +751,10 @@ pub fn parse_return_amount(data: &[u8]) -> Option<BigUint> {
 
 #[cfg(test)]
 mod tests {
+    use alloy::{
+        providers::{mock::Asserter, ProviderBuilder},
+        sol_types::{Revert, SolError},
+    };
     use fynd_core::simulation::token_layout::{BalanceEncoding, KeyOrder, MappingPosition};
 
     use super::*;
@@ -1073,5 +1077,122 @@ mod tests {
     fn parse_simulate_result_missing_calls_errors() {
         let result = serde_json::json!([{}]);
         assert!(parse_simulate_result(&result, 0).is_err());
+    }
+
+    const TOKEN: Address = Address::repeat_byte(0x55);
+
+    /// A runner whose node answers from `asserter`, in the order the responses were pushed.
+    fn mocked_runner(asserter: &Asserter) -> EthCallRunner {
+        let provider = ProviderBuilder::default().connect_mocked_client(asserter.clone());
+        EthCallRunner::with_sender(provider, SENDER)
+    }
+
+    /// An `eth_simulateV1` answer whose swap call reverted with `return_data`.
+    fn reverted_simulation(return_data: &[u8]) -> serde_json::Value {
+        serde_json::json!([{ "calls": [
+            {
+                "status": "0x0",
+                "returnData": format!("0x{}", hex::encode(return_data)),
+                "error": { "code": 3, "message": "execution reverted" }
+            },
+            { "status": "0x1", "returnData": "0x" }
+        ] }])
+    }
+
+    fn transfer_failed() -> Vec<u8> {
+        Revert { reason: "TRANSFER_FAILED".to_string() }.abi_encode()
+    }
+
+    /// The router bubbled up the error `TOKEN` raised.
+    fn token_revert_trace(output: &[u8]) -> CallFrame {
+        let revert = |from, to, calls| CallFrame {
+            typ: "CALL".to_string(),
+            from,
+            to: Some(to),
+            output: Some(output.to_vec().into()),
+            error: Some("execution reverted".to_string()),
+            calls,
+            ..Default::default()
+        };
+        revert(SENDER, ROUTER, vec![revert(ROUTER, TOKEN, vec![])])
+    }
+
+    async fn execute_native_swap(runner: &EthCallRunner, token_in: Address) -> SwapOutcome {
+        let value = BigUint::ZERO;
+        let swap = SwapCall::new(token_in, Address::ZERO, ROUTER, &[], &value);
+        runner
+            .execute(&swap, B256::ZERO)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_execute_reverted_swap_with_revert_data() {
+        let asserter = Asserter::new();
+        asserter.push_success(&reverted_simulation(&transfer_failed()));
+        asserter.push_success(&token_revert_trace(&transfer_failed()));
+
+        let outcome = execute_native_swap(&mocked_runner(&asserter), Address::ZERO).await;
+
+        assert_eq!(
+            outcome,
+            SwapOutcome::Reverted {
+                reason: "reverted: TRANSFER_FAILED".to_string(),
+                origin: Some(TOKEN)
+            }
+        );
+    }
+
+    /// `eth_simulateV1` dropped the revert data, so the reason comes from the trace.
+    #[tokio::test]
+    async fn test_execute_reverted_swap_without_revert_data() {
+        let asserter = Asserter::new();
+        asserter.push_success(&reverted_simulation(&[]));
+        asserter.push_success(&token_revert_trace(&transfer_failed()));
+
+        let outcome = execute_native_swap(&mocked_runner(&asserter), Address::ZERO).await;
+
+        assert_eq!(
+            outcome,
+            SwapOutcome::Reverted {
+                reason: "reverted: TRANSFER_FAILED".to_string(),
+                origin: Some(TOKEN)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_reverted_swap_trace_unavailable() {
+        let asserter = Asserter::new();
+        asserter.push_success(&reverted_simulation(&[]));
+        asserter.push_failure_msg("the method debug_traceCall does not exist");
+
+        let outcome = execute_native_swap(&mocked_runner(&asserter), Address::ZERO).await;
+
+        assert_eq!(
+            outcome,
+            SwapOutcome::Reverted { reason: "execution reverted".to_string(), origin: None }
+        );
+    }
+
+    /// A trace would run the swap without the approve call before it, so none runs.
+    #[tokio::test]
+    async fn test_execute_reverted_swap_after_approve() {
+        let asserter = Asserter::new();
+        let mut simulation = reverted_simulation(&transfer_failed());
+        simulation[0]["calls"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, serde_json::json!({ "status": "0x1" }));
+        asserter.push_success(&simulation);
+        asserter.push_success(&token_revert_trace(&transfer_failed()));
+        let runner = mocked_runner(&asserter).with_native_balance_token(NATIVE_BALANCE_TOKEN);
+
+        let outcome = execute_native_swap(&runner, NATIVE_BALANCE_TOKEN).await;
+
+        assert_eq!(
+            outcome,
+            SwapOutcome::Reverted { reason: "reverted: TRANSFER_FAILED".to_string(), origin: None }
+        );
     }
 }
