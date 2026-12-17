@@ -4,8 +4,11 @@
 
 ### Features
 
-- Accept `"arc"` as a chain slug in the Rust client's `with_chain`, and list Arc (chain ID 5042) as a supported chain in the docs. ([c71a5cf](https://github.com/propeller-heads/fynd/commit/c71a5cfa643a98cbe201dbf32a429db3f2291c3b))
-- Reject orders that use Arc native USDC with a `422 UNSUPPORTED_NATIVE_TOKEN` error, because the router can't settle them yet and the routes would revert. The error message names the ERC-20 USDC token to use instead. The check runs before any solving, so `Solver::quote` and hosted services return it too. ([7e551fb](https://github.com/propeller-heads/fynd/commit/7e551fb5484401f3d714168603d21edf23c5f419))
+- Accept `arc` as a chain slug in the Rust client's `with_chain`, and list Arc (chain ID 5042) as a supported chain in the docs. ([c71a5cf](https://github.com/propeller-heads/fynd/commit/c71a5cfa643a98cbe201dbf32a429db3f2291c3b))
+
+### Bug Fixes
+
+- Reject orders that name Arc native USDC with a 422 `UNSUPPORTED_NATIVE_TOKEN` error instead of returning routes that always revert. The error message names the ERC-20 USDC (0x3600) to use instead. The check also applies to `Solver::quote` and hosted services, and the request record keeps the token you asked for. ([7e551fb](https://github.com/propeller-heads/fynd/commit/7e551fb5484401f3d714168603d21edf23c5f419))
 
 
 ## [0.129.8](https://github.com/propeller-heads/fynd/compare/0.129.7...0.129.8) (2026-12-14)
