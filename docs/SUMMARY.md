@@ -11,6 +11,7 @@
 * [Fynd In-Block Solver](get-started/fynd-in-block-solver.md)
   * [For Swap Frontends](get-started/fynd-in-block-for-swap-frontends.md)
   * [For DEX Aggregators](get-started/fynd-in-block-for-dex-aggregators.md)
+  * [For Block Builders and Sequencers](get-started/fynd-in-block-for-block-builders-and-sequencers.md)
 * [Fynd AMM](get-started/fynd-amm.md)
 
 ## Guides
