@@ -63,7 +63,7 @@ If Fynd finds a better route, the builder stores it on-chain, in a transaction p
 
 If no route is stored, FyndJITRouter runs the original route, exactly as if you had sent the swap to TychoRouterV3.
 
-<figure><picture><source srcset="../.gitbook/assets/inblock-block-building-dark.png" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/inblock-block-building-light.png" alt=""></picture><figcaption><p>If Fynd finds a better route, the builder stores it and FyndJITRouter runs it. Otherwise, your swap runs as sent.</p></figcaption></figure>
+<figure><picture><source srcset="../.gitbook/assets/inblock-block-building-dark.png" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/inblock-block-building-light.png" alt=""></picture><figcaption><p>If Fynd finds a better route, the builder or sequencer stores it and FyndJITRouter runs it. Otherwise, your swap runs as sent.</p></figcaption></figure>
 
 ## Better price guarantee
 
