@@ -51,11 +51,12 @@ const ETH_BALANCE_READER_ADDR: Address = Address(alloy::primitives::FixedBytes([
 const ETH_BALANCE_READER_CODE: [u8; 10] =
     [0x33, 0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
 
-/// Budget for the trace that names a reverted swap's error and origin.
+/// Budget for the trace that names a reverted swap's error and revert origin.
 ///
 /// A slow trace only loses that diagnosis, so it must not hold up the caller, such as a verifier
-/// with a deadline per route.
-const REVERT_TRACE_TIMEOUT: Duration = Duration::from_secs(5);
+/// with a deadline per route. Our nodes traced the heaviest recent transactions of each chain in
+/// at most about 450 ms.
+const REVERT_TRACE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a swap did when [`EthCallRunner::execute`] ran it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,10 +65,10 @@ pub enum SwapOutcome {
     /// `eth_simulateV1` nor `eth_estimateGas` reported it.
     Success { amount_out: BigUint, gas: Option<u64> },
     /// The swap reverted. `reason` names the error when the revert data or a trace of the call
-    /// carries one, and holds the node's message otherwise. `origin` is the contract that
+    /// carries one, and holds the node's message otherwise. `revert_origin` is the contract that
     /// raised it, read from a trace of the call; `None` when no trace ran, the trace failed or
     /// timed out, or the traced call did not revert.
-    Reverted { reason: String, origin: Option<Address> },
+    Reverted { reason: String, revert_origin: Option<Address> },
 }
 
 /// A swap for [`EthCallRunner::execute`]: `calldata` sent to `router` with `value` wei, selling
@@ -126,6 +127,8 @@ pub struct EthCallRunner {
     simulate_supported: Arc<AtomicBool>,
     /// Tokens whose `balanceOf` reads the holder's native balance, such as USDC on Arc.
     native_balance_tokens: HashSet<Address>,
+    /// Whether a reverted swap is replayed under the call tracer, see [`Self::with_revert_trace`].
+    trace_reverts: bool,
 }
 
 impl EthCallRunner {
@@ -145,7 +148,16 @@ impl EthCallRunner {
             layouts: Arc::new(Mutex::new(HashMap::new())),
             simulate_supported: Arc::new(AtomicBool::new(true)),
             native_balance_tokens: HashSet::new(),
+            trace_reverts: false,
         }
+    }
+
+    /// Replays a reverted swap under the call tracer, for a caller that reads
+    /// [`SwapOutcome::Reverted`]'s details: the trace names the contract that raised the revert,
+    /// and the error when the revert data was dropped. It costs a `debug_traceCall` per revert.
+    pub fn with_revert_trace(mut self) -> Self {
+        self.trace_reverts = true;
+        self
     }
 
     /// Marks `token` as a token whose `balanceOf` reads the holder's native balance.
@@ -232,8 +244,9 @@ impl EthCallRunner {
     /// Run the swap and a balance measurement in the same simulated block via `eth_simulateV1`,
     /// returning the exact amount of `token_out` received and the gas consumed by the swap call.
     ///
-    /// `eth_simulateV1` can drop the revert data of a reverted swap. The swap is then replayed
-    /// under the call tracer to read the error off the frame that reverted.
+    /// `eth_simulateV1` can drop the revert data of a reverted swap. With
+    /// [`Self::with_revert_trace`], the swap is then replayed under the call tracer to read the
+    /// error and its origin off the frame that reverted.
     async fn try_simulate(&self, swap: &SwapCall<'_>, block: B256) -> anyhow::Result<SwapOutcome> {
         let mut overrides = self.build_overrides(swap).await?;
         let (swap_call, balance_call) = self.build_simulate_calls(swap, &mut overrides);
@@ -275,8 +288,11 @@ impl EthCallRunner {
         };
         let decoded = decode_error(&return_data);
         // A trace runs the swap alone, without the approve call, so it would blame the allowance.
-        if approves > 0 {
-            return Ok(SwapOutcome::Reverted { reason: decoded.unwrap_or(message), origin: None });
+        if approves > 0 || !self.trace_reverts {
+            return Ok(SwapOutcome::Reverted {
+                reason: decoded.unwrap_or(message),
+                revert_origin: None,
+            });
         }
         // Traced even when the revert data names the error: only the trace says which contract
         // raised it.
@@ -290,10 +306,10 @@ impl EthCallRunner {
                     .and_then(reason_from_frame)
             })
             .unwrap_or(message);
-        let origin = trace
+        let revert_origin = trace
             .as_ref()
             .and_then(revert_origin_from_frame);
-        Ok(SwapOutcome::Reverted { reason, origin })
+        Ok(SwapOutcome::Reverted { reason, revert_origin })
     }
 
     /// Replays a reverted swap under the call tracer, with the same overrides at the same block.
@@ -315,10 +331,10 @@ impl EthCallRunner {
             state_overrides: Some(overrides),
             ..Default::default()
         };
-        let trace = self
+        let request = self
             .provider
             .raw_request::<_, CallFrame>("debug_traceCall".into(), (swap, pinned(block), options));
-        match timeout(REVERT_TRACE_TIMEOUT, trace).await {
+        match timeout(REVERT_TRACE_TIMEOUT, request).await {
             Ok(Ok(frame)) => Some(frame),
             Ok(Err(e)) => {
                 warn!("debug_traceCall at block {block} failed: {e}");
@@ -448,7 +464,7 @@ impl EthCallRunner {
             Ok(d) => d,
             Err(e) if is_revert(&e) => {
                 warn!("eth_call at block {block} reverted: {e}");
-                return Ok(SwapOutcome::Reverted { reason: revert_reason(&e), origin: None });
+                return Ok(SwapOutcome::Reverted { reason: revert_reason(&e), revert_origin: None });
             }
             Err(e) => return Err(e).context(format!("eth_call at block {block}")),
         };
@@ -1081,10 +1097,11 @@ mod tests {
 
     const TOKEN: Address = Address::repeat_byte(0x55);
 
-    /// A runner whose node answers from `asserter`, in the order the responses were pushed.
+    /// A runner that traces reverts, whose node answers from `asserter`, in the order the
+    /// responses were pushed.
     fn mocked_runner(asserter: &Asserter) -> EthCallRunner {
         let provider = ProviderBuilder::default().connect_mocked_client(asserter.clone());
-        EthCallRunner::with_sender(provider, SENDER)
+        EthCallRunner::with_sender(provider, SENDER).with_revert_trace()
     }
 
     /// An `eth_simulateV1` answer whose swap call reverted with `return_data`.
@@ -1138,7 +1155,7 @@ mod tests {
             outcome,
             SwapOutcome::Reverted {
                 reason: "reverted: TRANSFER_FAILED".to_string(),
-                origin: Some(TOKEN)
+                revert_origin: Some(TOKEN)
             }
         );
     }
@@ -1156,7 +1173,7 @@ mod tests {
             outcome,
             SwapOutcome::Reverted {
                 reason: "reverted: TRANSFER_FAILED".to_string(),
-                origin: Some(TOKEN)
+                revert_origin: Some(TOKEN)
             }
         );
     }
@@ -1171,7 +1188,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            SwapOutcome::Reverted { reason: "execution reverted".to_string(), origin: None }
+            SwapOutcome::Reverted { reason: "execution reverted".to_string(), revert_origin: None }
         );
     }
 
@@ -1192,7 +1209,10 @@ mod tests {
 
         assert_eq!(
             outcome,
-            SwapOutcome::Reverted { reason: "reverted: TRANSFER_FAILED".to_string(), origin: None }
+            SwapOutcome::Reverted {
+                reason: "reverted: TRANSFER_FAILED".to_string(),
+                revert_origin: None
+            }
         );
     }
 }
