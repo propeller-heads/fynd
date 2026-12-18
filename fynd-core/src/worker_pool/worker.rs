@@ -22,7 +22,7 @@ use tycho_simulation::{
 };
 
 use crate::{
-    algorithm::{request::SolveRequest, Algorithm},
+    algorithm::{paths, request::SolveRequest, Algorithm},
     derived::{
         computation::{ComputationId, ComputationRequirements},
         events::DerivedDataEvent,
@@ -39,11 +39,12 @@ use crate::{
         exclusivity::is_exclusive,
         market_data::{MarketData, MarketDataView, StateLabel},
     },
-    graph::{EdgeWeightUpdaterWithDerived, GraphManager},
+    graph::{EdgeData, EdgeWeightUpdaterWithDerived, GraphManager, Path, NATIVE_WRAP_COMPONENT},
     post_process::{PostProcessRequest, PostProcessors, ProcessedRoute, RoutePostProcessor},
     types::{internal::SolveTask, ResolvedRouteConstraints, Route, RouteConstraints, RouteResult},
     worker_pool_router::{ExclusiveAccess, LiquidityScope},
-    BlockInfo, Order, OrderQuote, QuoteStatus, SingleOrderQuote, SolveError, SolveParams,
+    AlgorithmError, BlockInfo, Order, OrderQuote, QuoteStatus, SingleOrderQuote, SolveError,
+    SolveParams,
 };
 
 /// How long before the task deadline the worker stops waiting for post-processors. A worker sends
@@ -213,6 +214,57 @@ fn reaches_output_avoiding(route: &Route, order: &Order, avoided: &Address) -> b
         }
     }
     reached.contains(order.token_out())
+}
+
+/// Whether `order` sells one end of the native wrap for the other, and both the request and the
+/// worker pool allow the wrap.
+///
+/// Every other route between the two ends converts the token back into itself through other
+/// pools. Such a route beats the 1:1 wrap only when those pools disagree on price, and arbitrage
+/// usually removes that difference before the swap executes.
+fn is_native_wrap_order(
+    order: &Order,
+    wrap: &ProtocolComponent,
+    constraints: &ResolvedRouteConstraints,
+    algorithm_exclusions: &[String],
+) -> bool {
+    let (token_in, token_out) = (order.token_in(), order.token_out());
+    order.is_sell() &&
+        token_in != token_out &&
+        wrap.tokens.contains(token_in) &&
+        wrap.tokens.contains(token_out) &&
+        !constraints.excludes_pool(&wrap.id) &&
+        constraints.visits_all_required_tokens([token_in, token_out]) &&
+        !is_excluded_protocol(algorithm_exclusions, wrap)
+}
+
+/// Prices `order` through the native wrap alone, on the overlay `label` names or else the live
+/// market.
+///
+/// # Errors
+///
+/// [`AlgorithmError::DataNotFound`] when the market lacks the wrap's tokens, state or gas price,
+/// and [`AlgorithmError::Other`] when `label` names no registered overlay or the wrap refuses the
+/// swap.
+async fn native_wrap_route(
+    order: &Order,
+    market_data: &MarketData,
+    label: Option<&StateLabel>,
+    derived_data: &SharedDerivedDataRef,
+) -> Result<RouteResult, AlgorithmError> {
+    let token_prices = derived_data
+        .read()
+        .await
+        .token_prices_shared();
+    let market = paths::read_market(market_data, label.cloned())
+        .await?
+        .extract_subset_with_overlay(&FxHashSet::from_iter([&*NATIVE_WRAP_COMPONENT]));
+    let wrap = EdgeData::<()>::new(NATIVE_WRAP_COMPONENT.clone());
+    let mut path = Path::new();
+    path.add_hop(order.token_in(), &wrap, order.token_out());
+    let route =
+        paths::simulate_pool_path(&path, &market, token_prices.as_deref(), order.amount().clone())?;
+    Ok(paths::with_market_block(route, &market))
 }
 
 /// Records per-worker-pool queue metrics at task pickup: how long the task waited in the
@@ -940,7 +992,7 @@ where
         // fallback for algorithms that do not record the block they solved against.
         let market_data = self.apply_priority_fee(&params);
         let ctx = SolveContext { params: &params, market_data: &market_data };
-        let (block_info, solved_against, constraints) = {
+        let (block_info, solved_against, constraints, native_wrap_order) = {
             // Read briefly; drop the lock before solving so it is not held across the
             // algorithm's own read call.
             let view = Self::read_market(&market_data, params.state_label()).await?;
@@ -959,19 +1011,28 @@ where
                 .cloned()
                 .unwrap_or_else(|| last_block.number().to_string());
             let constraints = resolve_constraints(&view, &params);
-            (block_info, solved_against, constraints)
+            let native_wrap_order = view
+                .get_component(&NATIVE_WRAP_COMPONENT)
+                .is_some_and(|wrap| {
+                    is_native_wrap_order(order, wrap, &constraints, &self.algorithm_exclusions)
+                });
+            (block_info, solved_against, constraints, native_wrap_order)
         };
 
-        let mut request = SolveRequest::new(graph, market_data.clone(), order)
-            .with_derived(self.derived_data.clone())
-            .with_shared_constraints(Arc::clone(&constraints));
-        if let Some(label) = params.state_label().cloned() {
-            request = request.with_label(label);
-        }
-        let result = self
-            .algorithm
-            .find_best_route(request)
-            .await;
+        let result = if native_wrap_order {
+            debug!(order_id = %order.id(), "quoting the native wrap alone");
+            native_wrap_route(order, &market_data, params.state_label(), &self.derived_data).await
+        } else {
+            let mut request = SolveRequest::new(graph, market_data.clone(), order)
+                .with_derived(self.derived_data.clone())
+                .with_shared_constraints(Arc::clone(&constraints));
+            if let Some(label) = params.state_label().cloned() {
+                request = request.with_label(label);
+            }
+            self.algorithm
+                .find_best_route(request)
+                .await
+        };
 
         let order_quote = match result {
             Ok(result) => {
@@ -1005,9 +1066,12 @@ where
                     None => (block_info, solved_against),
                 };
 
-                let (result, post_processed_by) = self
-                    .post_process(order, ctx, &constraints, deadline, result)
-                    .await;
+                let (result, post_processed_by) = if native_wrap_order {
+                    (result, Vec::new())
+                } else {
+                    self.post_process(order, ctx, &constraints, deadline, result)
+                        .await
+                };
                 // Extract scalar values before consuming result with into_route()
                 let net_amount_out = result.net_amount_out().clone();
                 let amount_out_net_gas = net_amount_out
@@ -4361,5 +4425,137 @@ mod tests {
             "rfq:bebop"
         );
         assert_eq!(quote.order().post_processed_by(), ["rfq".to_string()]);
+    }
+
+    /// A route from A to its wrapped token B through C. It pays 110 for 100, where the wrap pays
+    /// 100:
+    ///
+    /// ```text
+    /// A ──a_to_c──> C ──c_to_b──> B
+    ///   100 -> 100    100 -> 110
+    /// ```
+    fn round_trip_route() -> Route {
+        let token_a = token(0x01, "A");
+        let token_b = token(0x02, "B");
+        let token_c = token(0x03, "C");
+        let swaps = vec![
+            a_to_c_swap("a_to_c", &token_a, &token_c, 100, 100),
+            a_to_c_swap("c_to_b", &token_c, &token_b, 100, 110),
+        ];
+        Route::new(swaps, FxHashMap::default()).unwrap()
+    }
+
+    /// A worker whose algorithm returns the round trip, on a market where A and B are the two ends
+    /// of the native wrap.
+    async fn native_wrap_worker() -> SolverWorker<FilterIgnoringAlgorithm> {
+        let tokens = vec![token(0x01, "A"), token(0x02, "B")];
+        let (market, _) = setup_market_weighted(vec![]);
+        {
+            let mut state = market.write().await;
+            state.upsert_components([component_with_protocol(
+                &NATIVE_WRAP_COMPONENT,
+                "native_wrapper",
+                &tokens,
+            )]);
+            let wrap: Box<dyn ProtocolSim> = Box::new(MockProtocolSim::new(1.0));
+            state.update_states([(NATIVE_WRAP_COMPONENT.clone(), wrap)]);
+            state.upsert_tokens(tokens);
+        }
+        SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            FilterIgnoringAlgorithm(round_trip_route()),
+            0,
+            "test_pool".to_string(),
+        )
+    }
+
+    fn component_ids(quote: &SingleOrderQuote) -> Vec<String> {
+        quote
+            .order()
+            .route()
+            .expect("the quote has a route")
+            .swaps()
+            .iter()
+            .map(|swap| swap.component_id().to_string())
+            .collect()
+    }
+
+    #[rstest]
+    #[case::wrap(0x01, 0x02)]
+    #[case::unwrap(0x02, 0x01)]
+    #[tokio::test]
+    async fn test_quote_native_wrap_order(#[case] token_in: u8, #[case] token_out: u8) {
+        let mut worker = native_wrap_worker().await;
+        let ord = order(&token(token_in, "IN"), &token(token_out, "OUT"), 100, OrderSide::Sell);
+
+        let quote = worker
+            .quote(&ord, SolveParams::default(), far_deadline())
+            .await
+            .expect("the wrap prices the order");
+
+        assert_eq!(component_ids(&quote), [NATIVE_WRAP_COMPONENT.as_str()]);
+        assert_eq!(quote.order().amount_out(), &BigUint::from(100u64));
+    }
+
+    #[rstest]
+    #[case::wrap_excluded(
+        RouteConstraints::default().with_excluded_pools([NATIVE_WRAP_COMPONENT.clone()])
+    )]
+    #[case::wrap_protocol_excluded(
+        RouteConstraints::default().with_excluded_protocols(["native_wrapper".to_string()])
+    )]
+    #[case::other_token_required(
+        RouteConstraints::default().with_required_tokens([token(0x03, "C").address])
+    )]
+    #[tokio::test]
+    async fn test_quote_native_wrap_order_with_route_filter(#[case] filter: RouteConstraints) {
+        let mut worker = native_wrap_worker().await;
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+
+        let quote = worker
+            .quote(&ord, SolveParams::default().with_route_filter(filter), far_deadline())
+            .await
+            .expect("the round trip passes the filter");
+
+        assert_eq!(component_ids(&quote), ["a_to_c", "c_to_b"]);
+    }
+
+    #[tokio::test]
+    async fn test_quote_native_wrap_order_with_pool_excluding_wrap() {
+        let mut worker = native_wrap_worker()
+            .await
+            .with_exclude_protocols(vec!["native_wrapper".to_string()]);
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+
+        let quote = worker
+            .quote(&ord, SolveParams::default(), far_deadline())
+            .await
+            .expect("the algorithm prices the order");
+
+        assert_eq!(component_ids(&quote), ["a_to_c", "c_to_b"]);
+    }
+
+    /// The post-processor would replace the wrap with an RFQ swap that pays 120 for 100.
+    #[tokio::test]
+    async fn test_quote_native_wrap_order_with_post_processor() {
+        let mut worker = native_wrap_worker()
+            .await
+            .with_post_processors(vec![(
+                "rfq".to_string(),
+                Box::new(MockPostProcessor::new(rfq_route)),
+            )]);
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+
+        let quote = worker
+            .quote(&ord, SolveParams::default(), far_deadline())
+            .await
+            .expect("the wrap prices the order");
+
+        assert_eq!(component_ids(&quote), [NATIVE_WRAP_COMPONENT.as_str()]);
+        assert!(quote
+            .order()
+            .post_processed_by()
+            .is_empty());
     }
 }

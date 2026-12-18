@@ -189,7 +189,7 @@ Each worker:
 1. Initializes a graph from market topology
 2. Runs a prioritized `select!` loop: shutdown > market events > derived events > solve tasks
 3. Maintains a `ReadinessTracker` for derived data requirements
-4. Calls the algorithm's `find_best_route` with a `SolveRequest`: the local graph, the shared market data, the order, and the pools and tokens the request excluded
+4. Calls the algorithm's `find_best_route` with a `SolveRequest`: the local graph, the shared market data, the order, and the pools and tokens the request excluded. For a sell order from one end of the native wrap to the other, it quotes the wrap alone and skips the algorithm and the post-processors, unless the request or the worker pool rules out the wrap
 5. Validates the route `find_best_route` returned, then runs the pool's post-processors on it, in config order. If the processed route fails the checks, the worker logs a warning and keeps the algorithm's route. Market events also go to each post-processor
 
 ***
