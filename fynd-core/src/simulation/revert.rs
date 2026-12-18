@@ -626,6 +626,53 @@ mod tests {
         assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
     }
 
+    /// A token that fails with no message under a pool that reports the failure: the reason is
+    /// the pool's, the revert origin the token.
+    #[test]
+    fn test_revert_origin_from_frame_token_without_message() {
+        let token = reverting_call("CALL", (POOL, TOKEN), None, vec![]);
+        let pool = reverting_call("CALL", (ROUTER, POOL), Some(token_error()), vec![token]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![pool]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+        assert!(reason_from_frame(&top)
+            .expect("the frame reverted")
+            .contains("ERC20InsufficientBalance"));
+    }
+
+    /// The router caught the pool's revert and went on to the token, whose revert ended the
+    /// call: neither the reason nor the revert origin comes from the caught call.
+    #[test]
+    fn test_revert_origin_from_frame_caught_revert() {
+        let caught = reverting_call("CALL", (ROUTER, POOL), Some(transfer_failed()), vec![]);
+        let token = reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![caught, token]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+        assert!(reason_from_frame(&top)
+            .expect("the frame reverted")
+            .contains("ERC20InsufficientBalance"));
+    }
+
+    /// The router caught the pool's revert, made a call that succeeded, and reverted itself.
+    #[test]
+    fn test_revert_origin_from_frame_reverted_after_a_caught_revert() {
+        let caught = reverting_call("CALL", (ROUTER, POOL), Some(transfer_failed()), vec![]);
+        let succeeded = CallFrame { to: Some(TOKEN), ..frame(None, None, vec![]) };
+        let top = reverting_call(
+            "CALL",
+            (Address::ZERO, ROUTER),
+            Some(token_error()),
+            vec![caught, succeeded],
+        );
+
+        assert_eq!(revert_origin_from_frame(&top), Some(ROUTER));
+    }
+
+    fn transfer_failed() -> Vec<u8> {
+        SolidityErrors::Error { reason: "TRANSFER_FAILED".to_string() }.abi_encode()
+    }
+
     /// No frame carries revert data, as when a pool runs out of gas: the revert origin is the
     /// deepest frame that reverted.
     #[test]
