@@ -1,10 +1,13 @@
 //! Decoding of the revert a simulated router call produces.
 //!
 //! `eth_simulateV1` reports a revert as a status flag and a message: the payload that names the
-//! error does not survive it, so a reverting quote arrives with nothing to explain it. The reason
-//! is recovered here by tracing the same call and reading the frame that actually reverted.
+//! error does not survive it, so a reverting quote arrives with nothing to explain it. The reason,
+//! and the contract that raised it, are recovered here by tracing the same call and reading the
+//! frame that actually reverted.
 
-use alloy::{rpc::types::trace::geth::CallFrame, sol, sol_types::SolInterface};
+use alloy::{
+    primitives::Address, rpc::types::trace::geth::CallFrame, sol, sol_types::SolInterface,
+};
 
 sol! {
     /// The custom errors of the `tycho-execution` version this crate pins.
@@ -205,10 +208,8 @@ sol! {
 /// A revert bubbles up the call tree, so the top frame carries only a generic message while the
 /// error that names the cause sits at the bottom.
 pub fn reason_from_frame(frame: &CallFrame) -> Option<String> {
-    if !reverted(frame) {
-        return None;
-    }
-    let deepest = reporting_frame(frame);
+    let chain = revert_chain(frame)?;
+    let deepest = deepest_with_data(&chain)?;
     if let Some(reason) = deepest
         .output
         .as_ref()
@@ -229,44 +230,70 @@ pub fn reason_from_frame(frame: &CallFrame) -> Option<String> {
     deepest.error.clone()
 }
 
+/// The contract where the revert [`reason_from_frame`] reports started: the deepest frame of the
+/// revert chain, even when it reverted with no data, as a token that fails without a message
+/// under a pool that reports the failure.
+///
+/// For a delegate call this is the caller, whose address the code runs as: a proxy token's
+/// implementation reports the proxy, and an executor the router delegates to reports the router.
+///
+/// Returns `None` when the frame did not revert, or when the deepest frame has no `to`, as in a
+/// failed contract creation.
+pub fn revert_origin_from_frame(frame: &CallFrame) -> Option<Address> {
+    let chain = revert_chain(frame)?;
+    let deepest = chain.last()?;
+    if deepest
+        .typ
+        .eq_ignore_ascii_case("DELEGATECALL")
+    {
+        return Some(deepest.from);
+    }
+    deepest.to
+}
+
 /// Whether a frame reverted, either with revert data or with a plain execution error.
 fn reverted(frame: &CallFrame) -> bool {
     frame.revert_reason.is_some() || frame.error.is_some()
 }
 
-/// The frame whose revert is worth reporting.
+/// The frames a revert passed through, from the top frame down to the one where it started.
 ///
-/// A revert bubbles up the call tree, so the deepest reverting frame is where it started and the
-/// ones above carry a generic message. The deepest frame that carries revert data wins, because
-/// only data names the error. Descending past it would trade a named error for "execution
-/// reverted": a frame can revert with nothing while the frame above it reverted with a selector.
-fn reporting_frame(frame: &CallFrame) -> &CallFrame {
-    deepest_frame_with_data(frame).unwrap_or_else(|| deepest_reverting_frame(frame))
-}
-
-/// The deepest reverting frame carrying at least a selector, if any frame does.
-fn deepest_frame_with_data(frame: &CallFrame) -> Option<&CallFrame> {
+/// A call that reverts ends its caller unless the caller catches it, so only a frame's last call
+/// can be the one its revert came from. The chain descends into the last call while that call
+/// reverted; an earlier reverted call was caught and stays out. A frame that catches a revert in
+/// its last call and then reverts with its own error is still followed into that call.
+///
+/// Returns `None` when the top frame did not revert.
+fn revert_chain(frame: &CallFrame) -> Option<Vec<&CallFrame>> {
     if !reverted(frame) {
         return None;
     }
-    frame
+    let mut chain = vec![frame];
+    let mut current = frame;
+    while let Some(last) = current
         .calls
-        .iter()
-        .find_map(deepest_frame_with_data)
-        .or_else(|| carries_data(frame).then_some(frame))
+        .last()
+        .filter(|last| reverted(last))
+    {
+        chain.push(last);
+        current = last;
+    }
+    Some(chain)
 }
 
-/// The deepest reverting frame, used when no frame carried revert data.
-fn deepest_reverting_frame(frame: &CallFrame) -> &CallFrame {
-    let mut current = frame;
-    while let Some(next) = current
-        .calls
+/// The deepest frame of `chain` that carries revert data, or the deepest frame when none does;
+/// `None` only for an empty chain.
+///
+/// Only data names the error, so descending past the frame that carries it would trade a named
+/// error for "execution reverted": a token can revert with nothing while the pool above it
+/// reverts with a message.
+fn deepest_with_data<'a>(chain: &[&'a CallFrame]) -> Option<&'a CallFrame> {
+    chain
         .iter()
-        .find(|child| reverted(child))
-    {
-        current = next;
-    }
-    current
+        .rev()
+        .find(|frame| carries_data(frame))
+        .or_else(|| chain.last())
+        .copied()
 }
 
 /// Whether a frame's revert output is long enough to hold a selector.
@@ -545,5 +572,131 @@ mod tests {
         top.revert_reason = Some("execution reverted".to_string());
 
         assert_eq!(reason_from_frame(&top).as_deref(), Some("execution reverted"));
+    }
+
+    const ROUTER: Address = address!("0x0000000000000000000000000000000000000001");
+    const TOKEN: Address = address!("0x0000000000000000000000000000000000000002");
+    const TOKEN_IMPLEMENTATION: Address = address!("0x0000000000000000000000000000000000000003");
+    const POOL: Address = address!("0x0000000000000000000000000000000000000004");
+    const EXECUTOR: Address = address!("0x0000000000000000000000000000000000000005");
+
+    fn reverting_call(
+        typ: &str,
+        (from, to): (Address, Address),
+        output: Option<Vec<u8>>,
+        calls: Vec<CallFrame>,
+    ) -> CallFrame {
+        CallFrame { typ: typ.to_string(), from, to: Some(to), ..reverting(output, calls) }
+    }
+
+    fn token_error() -> Vec<u8> {
+        ExternalErrors::ERC20InsufficientBalance {
+            sender: ROUTER,
+            balance: U256::from(7u64),
+            needed: U256::from(9u64),
+        }
+        .abi_encode()
+    }
+
+    /// The router bubbles a token's error up, so the top frame carries the same data as the
+    /// token's: the revert origin is still the token, the contract of the deepest frame that
+    /// carries it.
+    #[test]
+    fn test_revert_origin_from_frame_token_under_router() {
+        let token = reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![token]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+    }
+
+    /// A proxy token reverts in its implementation's code. The token is the proxy, the
+    /// delegate call's caller, not the implementation it ran.
+    #[test]
+    fn test_revert_origin_from_frame_proxy_token() {
+        let implementation = reverting_call(
+            "DELEGATECALL",
+            (TOKEN, TOKEN_IMPLEMENTATION),
+            Some(token_error()),
+            vec![],
+        );
+        let proxy =
+            reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![implementation]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![proxy]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+    }
+
+    /// A token that fails with no message under a pool that reports the failure: the reason is
+    /// the pool's, the revert origin the token.
+    #[test]
+    fn test_revert_origin_from_frame_token_without_message() {
+        let token = reverting_call("CALL", (POOL, TOKEN), None, vec![]);
+        let pool = reverting_call("CALL", (ROUTER, POOL), Some(token_error()), vec![token]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), Some(token_error()), vec![pool]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+        assert!(reason_from_frame(&top)
+            .expect("the frame reverted")
+            .contains("ERC20InsufficientBalance"));
+    }
+
+    /// The router caught the pool's revert and went on to the token, whose revert ended the
+    /// call: neither the reason nor the revert origin comes from the caught call.
+    #[test]
+    fn test_revert_origin_from_frame_caught_revert() {
+        let caught = reverting_call("CALL", (ROUTER, POOL), Some(transfer_failed()), vec![]);
+        let token = reverting_call("CALL", (ROUTER, TOKEN), Some(token_error()), vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![caught, token]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(TOKEN));
+        assert!(reason_from_frame(&top)
+            .expect("the frame reverted")
+            .contains("ERC20InsufficientBalance"));
+    }
+
+    /// The router caught the pool's revert, made a call that succeeded, and reverted itself.
+    #[test]
+    fn test_revert_origin_from_frame_reverted_after_a_caught_revert() {
+        let caught = reverting_call("CALL", (ROUTER, POOL), Some(transfer_failed()), vec![]);
+        let succeeded = CallFrame { to: Some(TOKEN), ..frame(None, None, vec![]) };
+        let top = reverting_call(
+            "CALL",
+            (Address::ZERO, ROUTER),
+            Some(token_error()),
+            vec![caught, succeeded],
+        );
+
+        assert_eq!(revert_origin_from_frame(&top), Some(ROUTER));
+    }
+
+    fn transfer_failed() -> Vec<u8> {
+        SolidityErrors::Error { reason: "TRANSFER_FAILED".to_string() }.abi_encode()
+    }
+
+    /// No frame carries revert data, as when a pool runs out of gas: the revert origin is the
+    /// deepest frame that reverted.
+    #[test]
+    fn test_revert_origin_from_frame_no_revert_data() {
+        let pool = reverting_call("CALL", (ROUTER, POOL), None, vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![pool]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(POOL));
+    }
+
+    /// The router runs an executor by delegate call, so an executor that reverts with no data
+    /// reports the router.
+    #[test]
+    fn test_revert_origin_from_frame_bare_delegate_call() {
+        let executor = reverting_call("DELEGATECALL", (ROUTER, EXECUTOR), None, vec![]);
+        let top = reverting_call("CALL", (Address::ZERO, ROUTER), None, vec![executor]);
+
+        assert_eq!(revert_origin_from_frame(&top), Some(ROUTER));
+    }
+
+    #[test]
+    fn test_revert_origin_from_frame_of_a_call_that_did_not_revert() {
+        let top = CallFrame { to: Some(ROUTER), ..frame(None, None, vec![]) };
+
+        assert_eq!(revert_origin_from_frame(&top), None);
     }
 }
