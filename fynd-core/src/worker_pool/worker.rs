@@ -29,8 +29,9 @@ use crate::{
         tracker::ReadinessTracker,
         SharedDerivedDataRef,
     },
+    encoding::encoder::Encoder,
     exclusive_route::{pin_route_commitment, routes_through_exclusive},
-    fallback::{has_fallback_leg, manager::PammManager, price_through_fallbacks},
+    fallback::{has_fallback_leg, manager::PammManager, price_through_fallbacks, FALLBACK_PREFIX},
     feed::{
         component_filter::{
             filter_event, is_excluded_protocol, protocol_matches, remove_components,
@@ -41,7 +42,10 @@ use crate::{
     },
     graph::{EdgeWeightUpdaterWithDerived, GraphManager},
     post_process::{PostProcessRequest, PostProcessors, ProcessedRoute, RoutePostProcessor},
-    types::{internal::SolveTask, ResolvedRouteConstraints, Route, RouteConstraints, RouteResult},
+    types::{
+        internal::SolveTask, Commitment, ComponentId, ResolvedRouteConstraints, Route,
+        RouteConstraints, RouteRejection, RouteResult,
+    },
     worker_pool_router::{ExclusiveAccess, LiquidityScope},
     BlockInfo, Order, OrderQuote, QuoteStatus, SingleOrderQuote, SolveError, SolveParams,
 };
@@ -884,6 +888,113 @@ where
         }
     }
 
+    /// Runs one algorithm search, post-processing, and fallback pricing pass under `constraints`.
+    async fn solve_attempt(
+        &self,
+        order: &Order,
+        ctx: SolveContext<'_>,
+        constraints: &Arc<ResolvedRouteConstraints>,
+        initial_block: (BlockInfo, String),
+        deadline: Instant,
+    ) -> Result<SolvedAttempt, SolveError> {
+        let graph = self.graph_manager.graph();
+        let mut request = SolveRequest::new(graph, ctx.market_data.clone(), order)
+            .with_derived(self.derived_data.clone())
+            .with_shared_constraints(Arc::clone(constraints));
+        if let Some(label) = ctx.params.state_label().cloned() {
+            request = request.with_label(label);
+        }
+        let result = self
+            .algorithm
+            .find_best_route(request)
+            .await
+            .map_err(|err| solve_error_from_algorithm_error(order.id(), order.amount(), err))?;
+
+        if let Err(err) =
+            check_route(result.route(), order, ctx.params.route_filter(), constraints)
+        {
+            error!(
+                order_id = %order.id(),
+                worker_pool = %self.pool_name,
+                algorithm = self.algorithm.name(),
+                error = %err,
+                "algorithm produced an invalid route"
+            );
+            return Err(SolveError::AlgorithmError(format!(
+                "{} produced an invalid route: {err}",
+                self.algorithm.name()
+            )));
+        }
+
+        // The market can move on while the algorithm solves, so quote the block its route was
+        // priced against. Read before post-processing, which builds new results.
+        let (block_info, solved_against) = match result.block() {
+            Some(block) => {
+                let solved_against = match ctx.params.state_label() {
+                    Some(_) => initial_block.1,
+                    None => block.number().to_string(),
+                };
+                (block.clone(), solved_against)
+            }
+            None => initial_block,
+        };
+
+        let (result, post_processed_by) = self
+            .post_process(order, ctx, constraints, deadline, result)
+            .await;
+        let net_amount_out = result.net_amount_out().clone();
+        let amount_out_net_gas = net_amount_out
+            .to_biguint()
+            .unwrap_or(BigUint::ZERO);
+        let gas_price = result.gas_price().clone();
+        let commitment = result.commitment().cloned();
+        let mut route = result.into_route();
+
+        // The worker priced a processed route in `post_process`.
+        if post_processed_by.is_empty() {
+            self.price_fallback_legs(order, ctx, &mut route)
+                .await?;
+        }
+
+        let amount_in_raw = if order.is_sell() {
+            order.amount().clone()
+        } else {
+            route.input_amount().ok_or_else(|| {
+                error!(
+                    order_id = %order.id(),
+                    algorithm = self.algorithm.name(),
+                    "route missing swaps for buy order"
+                );
+                self.route_carries_no_swaps()
+            })?
+        };
+        let amount_out_raw = if order.is_sell() {
+            let output_token = route.output_token().ok_or_else(|| {
+                error!(
+                    order_id = %order.id(),
+                    algorithm = self.algorithm.name(),
+                    "route missing swaps for sell order"
+                );
+                self.route_carries_no_swaps()
+            })?;
+            route.amount_out(&output_token)
+        } else {
+            order.amount().clone()
+        };
+
+        Ok(SolvedAttempt {
+            route,
+            amount_in_raw,
+            amount_out_raw,
+            amount_out_net_gas,
+            gas_price,
+            commitment,
+            block_info,
+            solved_against,
+            post_processed_by,
+        })
+    }
+
     /// Returns a quote for an order, optionally solved against a named state overlay.
     ///
     /// `deadline` is when the caller stops waiting. Post-processors stop
@@ -933,9 +1044,6 @@ where
             self.initialize_graph().await;
         }
 
-        // Get the graph from the graph manager
-        let graph = self.graph_manager.graph();
-
         // Read the block before solving, to fail fast when the market is not ready and as a
         // fallback for algorithms that do not record the block they solved against.
         let market_data = self.apply_priority_fee(&params);
@@ -962,158 +1070,130 @@ where
             (block_info, solved_against, constraints)
         };
 
-        let mut request = SolveRequest::new(graph, market_data.clone(), order)
-            .with_derived(self.derived_data.clone())
-            .with_shared_constraints(Arc::clone(&constraints));
-        if let Some(label) = params.state_label().cloned() {
-            request = request.with_label(label);
-        }
-        let result = self
-            .algorithm
-            .find_best_route(request)
-            .await;
+        let mut attempt = self
+            .solve_attempt(
+                order,
+                ctx,
+                &constraints,
+                (block_info.clone(), solved_against.clone()),
+                deadline,
+            )
+            .await?;
 
-        let order_quote = match result {
-            Ok(result) => {
-                if let Err(err) =
-                    check_route(result.route(), order, params.route_filter(), &constraints)
-                {
-                    error!(
+        if let (Some(floor), Some(fallback_amount_out)) =
+            (params.fallback_floor(), attempt.route.fallback_amount_out())
+        {
+            if !Encoder::route_fallback_clears_floor(
+                &attempt.amount_out_raw,
+                fallback_amount_out,
+                floor,
+            )? {
+                let failing_pools: Vec<ComponentId> = attempt
+                    .route
+                    .swaps()
+                    .iter()
+                    .filter(|swap| swap.protocol().starts_with(FALLBACK_PREFIX))
+                    .map(|swap| swap.component_id().to_string())
+                    .collect();
+
+                if !failing_pools.is_empty() && Instant::now() < deadline {
+                    debug!(
                         order_id = %order.id(),
                         worker_pool = %self.pool_name,
-                        algorithm = self.algorithm.name(),
-                        error = %err,
-                        "algorithm produced an invalid route"
+                        %fallback_amount_out,
+                        amount_out = %attempt.amount_out_raw,
+                        excluded_fallback_pools = ?failing_pools,
+                        "re-running solve without fallback pools below min_amount_out"
                     );
-                    return Err(SolveError::AlgorithmError(format!(
-                        "{} produced an invalid route: {err}",
-                        self.algorithm.name()
-                    )));
-                }
+                    let mut retry_constraints = (*constraints).clone();
+                    retry_constraints
+                        .excluded_pools
+                        .extend(failing_pools);
+                    let retry_constraints = Arc::new(retry_constraints);
 
-                // The market can move on while the algorithm solves, so quote the block its
-                // route was priced against. Read before post-processing, which builds new
-                // results.
-                let (block_info, solved_against) = match result.block() {
-                    Some(block) => {
-                        let solved_against = match params.state_label() {
-                            Some(_) => solved_against,
-                            None => block.number().to_string(),
-                        };
-                        (block.clone(), solved_against)
-                    }
-                    None => (block_info, solved_against),
-                };
-
-                let (result, post_processed_by) = self
-                    .post_process(order, ctx, &constraints, deadline, result)
-                    .await;
-                // Extract scalar values before consuming result with into_route()
-                let net_amount_out = result.net_amount_out().clone();
-                let amount_out_net_gas = net_amount_out
-                    .to_biguint()
-                    .unwrap_or(BigUint::ZERO);
-                let gas_price = result.gas_price().clone();
-                let commitment = result.commitment().cloned();
-                let mut route = result.into_route();
-
-                // The worker priced a processed route in `post_process`.
-                if post_processed_by.is_empty() {
-                    self.price_fallback_legs(order, ctx, &mut route)
-                        .await?;
-                }
-
-                // This is a first naive approach to getting the total gas of this quote
-                // A finer estimation is done during encoding
-                let gas_estimate = route.total_gas();
-                let amount_in_raw = if order.is_sell() {
-                    order.amount().clone()
-                } else {
-                    route.input_amount().ok_or_else(|| {
-                        error!(
-                            order_id = %order.id(),
-                            algorithm = self.algorithm.name(),
-                            "route missing swaps for buy order"
-                        );
-                        self.route_carries_no_swaps()
-                    })?
-                };
-                let amount_out_raw = if order.is_sell() {
-                    let output_token = route.output_token().ok_or_else(|| {
-                        error!(
-                            order_id = %order.id(),
-                            algorithm = self.algorithm.name(),
-                            "route missing swaps for sell order"
-                        );
-                        self.route_carries_no_swaps()
-                    })?;
-                    route.amount_out(&output_token)
-                } else {
-                    order.amount().clone()
-                };
-
-                let price_impact_started = Instant::now();
-                let price_impact_bps_result = super::price_impact::route_price_impact(
-                    &route,
-                    &amount_in_raw,
-                    &amount_out_raw,
-                )
-                .and_then(super::price_impact::price_impact_to_basis_points);
-                let price_impact_outcome = match &price_impact_bps_result {
-                    Ok(_) => "computed",
-                    Err(err) => err.outcome(),
-                };
-                record_price_impact_metrics(
-                    &self.pool_name,
-                    price_impact_started.elapsed(),
-                    price_impact_outcome,
-                );
-                let price_impact_bps = match price_impact_bps_result {
-                    Ok(basis_points) => Some(basis_points),
-                    Err(err) => {
-                        debug!(
-                            order_id = %order.id(),
-                            algorithm = self.algorithm.name(),
-                            error = %err,
-                            "price-impact calculation failed; omitting price_impact_bps from quote"
-                        );
-                        None
-                    }
-                };
-
-                let mut quote = OrderQuote::new(
-                    order.id().to_string(),
-                    QuoteStatus::Success,
-                    amount_in_raw,
-                    amount_out_raw,
-                    gas_estimate,
-                    amount_out_net_gas,
-                    block_info.clone(),
-                    self.algorithm.name().to_string(),
-                    Bytes::from(order.sender().as_ref()),
-                    Bytes::from(order.effective_receiver().as_ref()),
-                    solved_against,
-                )
-                .with_route(route)
-                .with_gas_price(gas_price);
-                quote.set_post_processed_by(post_processed_by);
-                if let Some(commitment) = &commitment {
-                    let token_prices = self
-                        .derived_data
-                        .read()
+                    match self
+                        .solve_attempt(
+                            order,
+                            ctx,
+                            &retry_constraints,
+                            (block_info, solved_against),
+                            deadline,
+                        )
                         .await
-                        .token_prices_shared();
-                    quote = pin_route_commitment(&quote, commitment, token_prices.as_deref());
+                    {
+                        Ok(retry_attempt) => attempt = retry_attempt,
+                        Err(SolveError::NoRouteFound { .. }) => {
+                            return Err(SolveError::route_rejected(
+                                order.id(),
+                                RouteRejection::FallbackBelowMinAmountOut,
+                            ));
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
-                if let Some(bps) = price_impact_bps {
-                    quote = quote.with_price_impact_bps(bps);
-                }
-                quote
             }
+        }
+
+        // This is a first naive approach to getting the total gas of this quote
+        // A finer estimation is done during encoding
+        let gas_estimate = attempt.route.total_gas();
+
+        let price_impact_started = Instant::now();
+        let price_impact_bps_result = super::price_impact::route_price_impact(
+            &attempt.route,
+            &attempt.amount_in_raw,
+            &attempt.amount_out_raw,
+        )
+        .and_then(super::price_impact::price_impact_to_basis_points);
+        let price_impact_outcome = match &price_impact_bps_result {
+            Ok(_) => "computed",
+            Err(err) => err.outcome(),
+        };
+        record_price_impact_metrics(
+            &self.pool_name,
+            price_impact_started.elapsed(),
+            price_impact_outcome,
+        );
+        let price_impact_bps = match price_impact_bps_result {
+            Ok(basis_points) => Some(basis_points),
             Err(err) => {
-                return Err(solve_error_from_algorithm_error(order.id(), order.amount(), err))
+                debug!(
+                    order_id = %order.id(),
+                    algorithm = self.algorithm.name(),
+                    error = %err,
+                    "price-impact calculation failed; omitting price_impact_bps from quote"
+                );
+                None
             }
         };
+
+        let mut order_quote = OrderQuote::new(
+            order.id().to_string(),
+            QuoteStatus::Success,
+            attempt.amount_in_raw,
+            attempt.amount_out_raw,
+            gas_estimate,
+            attempt.amount_out_net_gas,
+            attempt.block_info,
+            self.algorithm.name().to_string(),
+            Bytes::from(order.sender().as_ref()),
+            Bytes::from(order.effective_receiver().as_ref()),
+            attempt.solved_against,
+        )
+        .with_route(attempt.route)
+        .with_gas_price(attempt.gas_price);
+        order_quote.set_post_processed_by(attempt.post_processed_by);
+        if let Some(commitment) = &attempt.commitment {
+            let token_prices = self
+                .derived_data
+                .read()
+                .await
+                .token_prices_shared();
+            order_quote = pin_route_commitment(&order_quote, commitment, token_prices.as_deref());
+        }
+        if let Some(bps) = price_impact_bps {
+            order_quote = order_quote.with_price_impact_bps(bps);
+        }
 
         // The solve alone. Occupancy is timed by the caller, which also sees the failing
         // outcomes this point never reaches.
@@ -1410,6 +1490,18 @@ where
 struct SolveContext<'a> {
     params: &'a SolveParams,
     market_data: &'a MarketData,
+}
+
+struct SolvedAttempt {
+    route: Route,
+    amount_in_raw: BigUint,
+    amount_out_raw: BigUint,
+    amount_out_net_gas: BigUint,
+    gas_price: BigUint,
+    commitment: Option<Commitment>,
+    block_info: BlockInfo,
+    solved_against: String,
+    post_processed_by: Vec<String>,
 }
 
 /// Maps an [`AlgorithmError`](crate::AlgorithmError) to the [`SolveError`] class
@@ -4361,5 +4453,452 @@ mod tests {
             "rfq:bebop"
         );
         assert_eq!(quote.order().post_processed_by(), ["rfq".to_string()]);
+    }
+
+    fn default_fallback_floor(slippage: f64) -> crate::types::quote::FallbackFloor {
+        let fee_rates = crate::encoding::router_fees::FeeRates::new(1_000, 0, 100_000_000);
+        crate::types::quote::FallbackFloor::new(slippage, 0, fee_rates)
+    }
+
+    fn market_with_fallback_pool_rate(spot_price: f64) -> MarketData {
+        let token_a = token(0x01, "A");
+        let token_b = token(0x02, "B");
+        let fallback = component_with_protocol(
+            FALLBACK_POOL,
+            "uniswap_v3",
+            &[token_a.clone(), token_b.clone()],
+        );
+        let (market, _) = setup_market_weighted(vec![]);
+        {
+            let mut state = market.try_write().expect("uncontended");
+            state.upsert_tokens([token_a, token_b]);
+            state.upsert_components([fallback]);
+            state.update_states([(
+                FALLBACK_POOL.to_string(),
+                Box::new(MockProtocolSim::new(spot_price)) as Box<dyn ProtocolSim>,
+            )]);
+        }
+        market
+    }
+
+    #[tokio::test]
+    async fn test_quote_without_fallback_floor_keeps_pamm_route_below_min_amount_out() {
+        let market = market_with_fallback_pool_rate(1.8);
+        let mut worker = SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            PropAMMRouteAlgorithm,
+            0,
+            "test_pool".to_string(),
+        );
+        worker.initialize_graph().await;
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+
+        let quote = worker
+            .quote(&ord, SolveParams::default(), far_deadline())
+            .await
+            .expect("indicative quote without floor keeps pAMM route");
+
+        assert_eq!(quote.order().amount_out(), &BigUint::from(200u64));
+        assert_eq!(
+            quote
+                .order()
+                .route()
+                .and_then(|r| r.fallback_amount_out()),
+            Some(&BigUint::from(180u64))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_quote_with_fallback_floor_keeps_clearing_pamm_route_without_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingPropAMMAlgorithm {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl Algorithm for CountingPropAMMAlgorithm {
+            type GraphType = StableDiGraph<DepthAndPrice>;
+            type GraphManager = PetgraphStableDiGraphManager<DepthAndPrice>;
+
+            fn name(&self) -> &str {
+                "counting_propamm_mock"
+            }
+
+            async fn find_best_route(
+                &self,
+                request: SolveRequest<'_, Self::GraphType>,
+            ) -> Result<RouteResult, AlgorithmError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                PropAMMRouteAlgorithm.find_best_route(request).await
+            }
+
+            fn computation_requirements(&self) -> ComputationRequirements {
+                ComputationRequirements::none()
+            }
+
+            fn timeout(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let market = market_with_fallback_pool_rate(1.99);
+        let mut worker = SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            CountingPropAMMAlgorithm { calls: Arc::clone(&calls) },
+            0,
+            "test_pool".to_string(),
+        );
+        worker.initialize_graph().await;
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+        let params = SolveParams::default().with_fallback_floor(default_fallback_floor(0.01));
+
+        let quote = worker
+            .quote(&ord, params, far_deadline())
+            .await
+            .expect("clearing fallback keeps pAMM route");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(quote.order().amount_out(), &BigUint::from(200u64));
+    }
+
+    #[tokio::test]
+    async fn test_quote_retries_without_failing_fallback_and_picks_other_fallback() {
+        struct TwoFallbacksAlgorithm;
+
+        impl Algorithm for TwoFallbacksAlgorithm {
+            type GraphType = StableDiGraph<DepthAndPrice>;
+            type GraphManager = PetgraphStableDiGraphManager<DepthAndPrice>;
+
+            fn name(&self) -> &str {
+                "two_fallbacks_mock"
+            }
+
+            async fn find_best_route(
+                &self,
+                request: SolveRequest<'_, Self::GraphType>,
+            ) -> Result<RouteResult, AlgorithmError> {
+                let token_a = token(0x01, "A");
+                let token_b = token(0x02, "B");
+                if !request.constraints().excludes_pool("bebop_ab") {
+                    let swap = Swap::new(
+                        "bebop_ab".to_string(),
+                        format!("{FALLBACK_PREFIX}rfq:bebop"),
+                        token_a.address.clone(),
+                        token_b.address.clone(),
+                        BigUint::from(100u64),
+                        BigUint::from(250u64),
+                        BigUint::from(1u64),
+                        component_with_protocol(
+                            "bebop_ab",
+                            &format!("{FALLBACK_PREFIX}rfq:bebop"),
+                            &[token_a.clone(), token_b.clone()],
+                        ),
+                        Box::new(MockProtocolSim::new(2.5)),
+                    );
+                    let route = Route::new(
+                        vec![swap],
+                        [
+                            (token_a.address.clone(), token_a),
+                            (token_b.address.clone(), token_b),
+                        ],
+                    )
+                    .expect("route");
+                    return Ok(RouteResult::new(
+                        route,
+                        num_bigint::BigInt::from(250),
+                        BigUint::from(1u64),
+                    ));
+                }
+                let swap = Swap::new(
+                    "metric_ab".to_string(),
+                    format!("{FALLBACK_PREFIX}rfq:metric"),
+                    token_a.address.clone(),
+                    token_b.address.clone(),
+                    BigUint::from(100u64),
+                    BigUint::from(199u64),
+                    BigUint::from(1u64),
+                    component_with_protocol(
+                        "metric_ab",
+                        &format!("{FALLBACK_PREFIX}rfq:metric"),
+                        &[token_a.clone(), token_b.clone()],
+                    ),
+                    Box::new(MockProtocolSim::new(1.99)),
+                );
+                let route = Route::new(
+                    vec![swap],
+                    [
+                        (token_a.address.clone(), token_a),
+                        (token_b.address.clone(), token_b),
+                    ],
+                )
+                .expect("route");
+                Ok(RouteResult::new(
+                    route,
+                    num_bigint::BigInt::from(199),
+                    BigUint::from(1u64),
+                ))
+            }
+
+            fn computation_requirements(&self) -> ComputationRequirements {
+                ComputationRequirements::none()
+            }
+
+            fn timeout(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+        }
+
+        let market = market_with_fallback_pool_rate(1.98);
+        let mut worker = SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            TwoFallbacksAlgorithm,
+            0,
+            "test_pool".to_string(),
+        );
+        worker.initialize_graph().await;
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+        let params = SolveParams::default().with_fallback_floor(default_fallback_floor(0.01));
+
+        let quote = worker
+            .quote(&ord, params, far_deadline())
+            .await
+            .expect("retry picks other fallback venue whose fallback clears");
+
+        let route = quote.order().route().expect("route");
+        assert_eq!(route.swaps()[0].component_id(), "metric_ab");
+        assert_eq!(quote.order().amount_out(), &BigUint::from(199u64));
+    }
+
+    #[tokio::test]
+    async fn test_quote_retries_without_failing_fallback_and_reports_rejection_when_no_alternative()
+    {
+        struct OnlyFailingPammAlgorithm;
+
+        impl Algorithm for OnlyFailingPammAlgorithm {
+            type GraphType = StableDiGraph<DepthAndPrice>;
+            type GraphManager = PetgraphStableDiGraphManager<DepthAndPrice>;
+
+            fn name(&self) -> &str {
+                "only_failing_pamm_mock"
+            }
+
+            async fn find_best_route(
+                &self,
+                request: SolveRequest<'_, Self::GraphType>,
+            ) -> Result<RouteResult, AlgorithmError> {
+                if !request.constraints().excludes_pool("pamm") {
+                    return PropAMMRouteAlgorithm.find_best_route(request).await;
+                }
+                Err(AlgorithmError::NoPath {
+                    from: token(0x01, "A").address,
+                    to: token(0x02, "B").address,
+                    reason: crate::NoPathReason::NoGraphPath,
+                })
+            }
+
+            fn computation_requirements(&self) -> ComputationRequirements {
+                ComputationRequirements::none()
+            }
+
+            fn timeout(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+        }
+
+        let market = market_with_fallback_pool_rate(1.8);
+        let mut worker = SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            OnlyFailingPammAlgorithm,
+            0,
+            "test_pool".to_string(),
+        );
+        worker.initialize_graph().await;
+        let ord = order(&token(0x01, "A"), &token(0x02, "B"), 100, OrderSide::Sell);
+        let params = SolveParams::default().with_fallback_floor(default_fallback_floor(0.01));
+
+        let result = worker.quote(&ord, params, far_deadline()).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(SolveError::RouteRejected {
+                    reason: RouteRejection::FallbackBelowMinAmountOut,
+                    ..
+                })
+            ),
+            "expected FallbackBelowMinAmountOut when no alternative exists, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_quote_retries_excluding_all_fallback_pools_in_multi_leg_route() {
+        struct MultiFallbackAlgorithm;
+
+        impl Algorithm for MultiFallbackAlgorithm {
+            type GraphType = StableDiGraph<DepthAndPrice>;
+            type GraphManager = PetgraphStableDiGraphManager<DepthAndPrice>;
+
+            fn name(&self) -> &str {
+                "multi_fallback_mock"
+            }
+
+            async fn find_best_route(
+                &self,
+                request: SolveRequest<'_, Self::GraphType>,
+            ) -> Result<RouteResult, AlgorithmError> {
+                let token_a = token(0x01, "A");
+                let token_b = token(0x02, "B");
+                let token_c = token(0x03, "C");
+                if !request.constraints().excludes_pool("bebop_ac") &&
+                    !request.constraints().excludes_pool("hashflow_cb")
+                {
+                    let leg1 = Swap::new(
+                        "bebop_ac".to_string(),
+                        format!("{FALLBACK_PREFIX}rfq:bebop"),
+                        token_a.address.clone(),
+                        token_c.address.clone(),
+                        BigUint::from(100u64),
+                        BigUint::from(110u64),
+                        BigUint::from(1u64),
+                        component_with_protocol(
+                            "bebop_ac",
+                            &format!("{FALLBACK_PREFIX}rfq:bebop"),
+                            &[token_a.clone(), token_c.clone()],
+                        ),
+                        Box::new(MockProtocolSim::new(1.1)),
+                    );
+                    let leg2 = Swap::new(
+                        "hashflow_cb".to_string(),
+                        format!("{FALLBACK_PREFIX}rfq:hashflow"),
+                        token_c.address.clone(),
+                        token_b.address.clone(),
+                        BigUint::from(110u64),
+                        BigUint::from(220u64),
+                        BigUint::from(1u64),
+                        component_with_protocol(
+                            "hashflow_cb",
+                            &format!("{FALLBACK_PREFIX}rfq:hashflow"),
+                            &[token_c.clone(), token_b.clone()],
+                        ),
+                        Box::new(MockProtocolSim::new(2.0)),
+                    );
+                    let route = Route::new(
+                        vec![leg1, leg2],
+                        [
+                            (token_a.address.clone(), token_a),
+                            (token_b.address.clone(), token_b),
+                            (token_c.address.clone(), token_c),
+                        ],
+                    )
+                    .expect("route");
+                    return Ok(RouteResult::new(
+                        route,
+                        num_bigint::BigInt::from(220),
+                        BigUint::from(2u64),
+                    ));
+                }
+                let onchain = Swap::new(
+                    FALLBACK_POOL.to_string(),
+                    "uniswap_v3".to_string(),
+                    token_a.address.clone(),
+                    token_b.address.clone(),
+                    BigUint::from(100u64),
+                    BigUint::from(190u64),
+                    BigUint::from(1u64),
+                    component_with_protocol(
+                        FALLBACK_POOL,
+                        "uniswap_v3",
+                        &[token_a.clone(), token_b.clone()],
+                    ),
+                    Box::new(MockProtocolSim::new(1.9)),
+                );
+                let route = Route::new(
+                    vec![onchain],
+                    [
+                        (token_a.address.clone(), token_a),
+                        (token_b.address.clone(), token_b),
+                    ],
+                )
+                .expect("route");
+                Ok(RouteResult::new(
+                    route,
+                    num_bigint::BigInt::from(190),
+                    BigUint::from(1u64),
+                ))
+            }
+
+            fn computation_requirements(&self) -> ComputationRequirements {
+                ComputationRequirements::none()
+            }
+
+            fn timeout(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+        }
+
+        let token_a = token(0x01, "A");
+        let token_b = token(0x02, "B");
+        let token_c = token(0x03, "C");
+        let (market, _) = setup_market_weighted(vec![]);
+        {
+            let mut state = market.try_write().expect("uncontended");
+            state.upsert_tokens([token_a.clone(), token_b.clone(), token_c.clone()]);
+            state.upsert_components([
+                component_with_protocol(
+                    FALLBACK_POOL,
+                    "uniswap_v3",
+                    &[token_a.clone(), token_b.clone()],
+                ),
+                component_with_protocol(
+                    "0x5555555555555555555555555555555555555555",
+                    "uniswap_v3",
+                    &[token_a.clone(), token_c.clone()],
+                ),
+                component_with_protocol(
+                    "0x6666666666666666666666666666666666666666",
+                    "uniswap_v3",
+                    &[token_c.clone(), token_b.clone()],
+                ),
+            ]);
+            state.update_states([
+                (
+                    FALLBACK_POOL.to_string(),
+                    Box::new(MockProtocolSim::new(1.9)) as Box<dyn ProtocolSim>,
+                ),
+                (
+                    "0x5555555555555555555555555555555555555555".to_string(),
+                    Box::new(MockProtocolSim::new(1.0)) as Box<dyn ProtocolSim>,
+                ),
+                (
+                    "0x6666666666666666666666666666666666666666".to_string(),
+                    Box::new(MockProtocolSim::new(1.9)) as Box<dyn ProtocolSim>,
+                ),
+            ]);
+        }
+
+        let mut worker = SolverWorker::new(
+            market,
+            DerivedData::new_shared(),
+            MultiFallbackAlgorithm,
+            0,
+            "test_pool".to_string(),
+        );
+        worker.initialize_graph().await;
+        let ord = order(&token_a, &token_b, 100, OrderSide::Sell);
+        let params = SolveParams::default().with_fallback_floor(default_fallback_floor(0.01));
+
+        let quote = worker
+            .quote(&ord, params, far_deadline())
+            .await
+            .expect("retry excluding both fallback legs succeeds on-chain");
+
+        let route = quote.order().route().expect("route");
+        assert_eq!(route.swaps()[0].component_id(), FALLBACK_POOL);
+        assert_eq!(quote.order().amount_out(), &BigUint::from(190u64));
     }
 }

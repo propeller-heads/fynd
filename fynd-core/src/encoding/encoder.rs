@@ -32,6 +32,7 @@ use crate::{
     exclusive_protocol::{protocol_of, Grantor},
     exclusive_route::{is_exclusive_leg, upstream_fee_shares},
     fallback::user_data::fallback_user_data,
+    types::quote::FallbackFloor,
     EncodingOptions, FeeBreakdown, OrderQuote, QuoteStatus, Route, SolveError, Transaction,
 };
 
@@ -1070,19 +1071,33 @@ impl Encoder {
             .router_fees
             .snapshot()
             .fees_for(&fee_client);
-        let floor = Self::calculate_fee_breakdown(
+        let floor = FallbackFloor::new(encoding_options.slippage(), client_fee_bps, fee_rates);
+        Ok(Self::route_fallback_clears_floor(
             quote.amount_out(),
-            client_fee_bps,
-            encoding_options.slippage(),
-            fee_rates,
-        )?;
-
-        Ok(Self::fallback_clears_floor(
-            floor.min_amount_received(),
             fallback_amount_out,
-            client_fee_bps,
-            fee_rates,
+            floor,
         )?)
+    }
+
+    /// Whether a route paying `amount_out` whose fallbacks pay `fallback_amount_out` clears the
+    /// minimum output floor for `floor`.
+    pub(crate) fn route_fallback_clears_floor(
+        amount_out: &BigUint,
+        fallback_amount_out: &BigUint,
+        floor: FallbackFloor,
+    ) -> Result<bool, EncodingError> {
+        let breakdown = Self::calculate_fee_breakdown(
+            amount_out,
+            floor.client_fee_bps(),
+            floor.slippage(),
+            floor.fee_rates(),
+        )?;
+        Self::fallback_clears_floor(
+            breakdown.min_amount_received(),
+            fallback_amount_out,
+            floor.client_fee_bps(),
+            floor.fee_rates(),
+        )
     }
 
     /// Whether a pAMM route's fallback fill clears the floor the router checks.
