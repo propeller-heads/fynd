@@ -1192,6 +1192,23 @@ mod tests {
         );
     }
 
+    /// A runner left without `with_revert_trace` reports the node's message and runs no trace.
+    #[tokio::test]
+    async fn test_execute_reverted_swap_without_revert_trace() {
+        let asserter = Asserter::new();
+        asserter.push_success(&reverted_simulation(&[]));
+        asserter.push_success(&token_revert_trace(&transfer_failed()));
+        let provider = ProviderBuilder::default().connect_mocked_client(asserter.clone());
+        let runner = EthCallRunner::with_sender(provider, SENDER);
+
+        let outcome = execute_native_swap(&runner, Address::ZERO).await;
+
+        assert_eq!(
+            outcome,
+            SwapOutcome::Reverted { reason: "execution reverted".to_string(), revert_origin: None }
+        );
+    }
+
     /// A trace would run the swap without the approve call before it, so none runs.
     #[tokio::test]
     async fn test_execute_reverted_swap_after_approve() {
