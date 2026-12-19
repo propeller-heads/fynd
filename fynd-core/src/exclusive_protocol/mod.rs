@@ -29,8 +29,9 @@ pub(crate) trait ExclusiveProtocol: Sync {
     /// Whether `swap` is an exclusive leg of this protocol.
     fn owns(&self, swap: &Swap) -> bool;
 
-    /// Signs `swap`, an exclusive leg of this protocol, for `taker`. Returns the swap's
-    /// `user_data`.
+    /// Signs `swap`, an exclusive leg of this protocol, for `taker`, the address that calls the
+    /// Tycho router: the order's sender, or the `FyndJITRouter` when the swap goes through it.
+    /// Returns the swap's `user_data`.
     fn sign(
         &self,
         signer: &ExclusiveSwapSigner,

@@ -506,9 +506,13 @@ impl Encoder {
 
         check_exclusive_legs_committed(quote)?;
         let solution = match &self.exclusive_swap_signer {
-            Some(signer) => {
-                Self::stamp_exclusive_swaps(solution, quote, signer, encoding_options.slippage())?
-            }
+            Some(signer) => Self::stamp_exclusive_swaps(
+                solution,
+                quote,
+                self.grant_taker(quote, encoding_options),
+                signer,
+                encoding_options.slippage(),
+            )?,
             None => {
                 // Fail fast rather than emit on-chain-invalid unsigned calldata for an
                 // exclusive leg: an exclusive route requires a signature.
@@ -754,7 +758,35 @@ impl Encoder {
             .map_or_else(|| quote.sender().clone(), |f| f.receiver().clone())
     }
 
+    /// The `FyndJITRouter` that `encoding_options` send the swap through, or `None` when the swap
+    /// goes straight to the Tycho router. A deployment without a `FyndJITRouter`, and a swap
+    /// funded from the vault, always go straight to the Tycho router.
+    fn jit_router_for(&self, encoding_options: &EncodingOptions) -> Option<&Bytes> {
+        self.jit_router_address
+            .as_ref()
+            .filter(|_| {
+                encoding_options.jit_router() &&
+                    encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds
+            })
+    }
+
+    /// The address that calls the Tycho router for `quote`, which exclusive grants name as taker.
+    ///
+    /// That is the `FyndJITRouter` when the swap goes through it, because the router's caller is
+    /// then the `FyndJITRouter` and not the order's sender. Otherwise it is the order's sender.
+    fn grant_taker<'a>(
+        &'a self,
+        quote: &'a OrderQuote,
+        encoding_options: &EncodingOptions,
+    ) -> &'a Bytes {
+        self.jit_router_for(encoding_options)
+            .unwrap_or_else(|| quote.sender())
+    }
+
     /// Stamps controller-signed `user_data` onto each exclusive leg of `solution`.
+    ///
+    /// Each protocol signs for `taker`, the address that calls the Tycho router (see
+    /// [`Self::grant_taker`]).
     ///
     /// A leg is exclusive when its route swap carries a committed amount. Each leg's input floor
     /// allows for the request's slippage plus the fees of the exclusive legs that feed it. The
@@ -763,6 +795,7 @@ impl Encoder {
     fn stamp_exclusive_swaps(
         solution: Solution,
         quote: &OrderQuote,
+        taker: &Bytes,
         signer: &ExclusiveSwapSigner,
         slippage: f64,
     ) -> Result<Solution, SolveError> {
@@ -809,7 +842,7 @@ impl Encoder {
                 ))
             })?;
             let leg_slippage = slippage + fee_share;
-            let signed = protocol.sign(signer, route_swap, quote.sender(), leg_slippage);
+            let signed = protocol.sign(signer, route_swap, taker, leg_slippage);
             record_exclusive_signature(route_swap, signed.is_ok());
             swaps.push(solution_swap.with_user_data(signed?));
         }
@@ -981,16 +1014,10 @@ impl Encoder {
             if token_in == router_eth { solution.amount_in().clone() } else { BigUint::ZERO };
         // FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
         // A deployment without a FyndJITRouter sends every request to the router.
-        let to = match (&self.jit_router_address, encoding_options.jit_router()) {
-            (Some(jit_router), true)
-                if encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds =>
-            {
-                jit_router.clone()
-            }
-            (_, _) => encoded_solution
-                .interacting_with()
-                .clone(),
-        };
+        let to = self
+            .jit_router_for(encoding_options)
+            .unwrap_or_else(|| encoded_solution.interacting_with())
+            .clone();
         let mut transaction = Transaction::new(to, value, contract_interaction);
         if encoding_options
             .client_fee_params()
@@ -1502,6 +1529,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1540,6 +1568,7 @@ mod tests {
             Encoder::stamp_exclusive_swaps(
                 Solution::try_from(&quote).unwrap(),
                 &quote,
+                quote.sender(),
                 &signer,
                 0.01,
             )
@@ -1575,6 +1604,7 @@ mod tests {
         let result = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         );
@@ -1665,7 +1695,7 @@ mod tests {
         BigUint::from_bytes_be(&user_data[20..52])
     }
 
-    /// A Curve hop priced with a grant gets a grant signed for the order's sender.
+    /// A Curve hop priced with a grant gets a grant signed for the taker it is given.
     #[test]
     fn test_stamp_exclusive_swaps_curve_grant() {
         let quote = make_order_quote(990_000)
@@ -1675,6 +1705,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1686,6 +1717,37 @@ mod tests {
             .expect("signed");
         assert_eq!(user_data.len(), 193, "the grant size the Curve executor reads");
         assert_eq!(grant_min_amount_in(&user_data), BigUint::from(990_000u64));
+        assert_eq!(&user_data[..20], quote.sender().as_ref(), "grant taker");
+    }
+
+    /// The taker of an exclusive grant is the address that calls the Tycho router: the
+    /// `FyndJITRouter` when the swap goes through it, the order's sender otherwise.
+    #[rstest]
+    #[case::through_jit_router(true, true, UserTransferType::TransferFrom, true)]
+    #[case::straight_to_router(true, false, UserTransferType::TransferFrom, false)]
+    #[case::jit_router_not_deployed(false, true, UserTransferType::TransferFrom, false)]
+    #[case::vault_funded_swap(true, true, UserTransferType::UseVaultsFunds, false)]
+    fn test_grant_taker(
+        #[case] deployed: bool,
+        #[case] requested: bool,
+        #[case] transfer_type: UserTransferType,
+        #[case] jit_router_is_taker: bool,
+    ) {
+        let mut encoder = real_encoder();
+        if deployed {
+            encoder = encoder
+                .with_jit_router(jit_router())
+                .unwrap();
+        }
+        let quote = make_order_quote(990_000);
+        let options = EncodingOptions::new(0.01)
+            .with_jit_router(requested)
+            .with_transfer_type(transfer_type);
+
+        let taker = encoder.grant_taker(&quote, &options);
+
+        let expected = if jit_router_is_taker { &jit_router() } else { quote.sender() };
+        assert_eq!(taker, expected);
     }
 
     /// Each exclusive leg keeps 1% as its fee, and the slippage is 1%. A leg's input floor allows
@@ -1729,6 +1791,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1795,6 +1858,7 @@ mod tests {
         let stamped = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer(),
             0.01,
         )

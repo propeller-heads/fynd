@@ -68,7 +68,8 @@ pub(super) fn min_fee(policy: &CurvePolicy) -> Option<u64> {
 /// Signs a grant for `swap` through a dual Curve pool under `policy`, and returns it packed as the
 /// swap's `user_data`.
 ///
-/// `taker` is the order's sender; the executor accepts the grant when `taker` is the router's
+/// `taker` is the address that calls the Tycho router: the order's sender, or the `FyndJITRouter`
+/// when the swap goes through it. The executor accepts the grant when `taker` is the router's
 /// caller or `tx.origin`. The grant's input band is the swap's input scaled down by `slippage` and
 /// up by `INPUT_CAP_TOLERANCE_BPS`, and its fee brings the output at the policy's minimum fee down
 /// to the swap's committed amount. It expires `GRANT_DEADLINE_WINDOW_SECS` after signing.

@@ -19,7 +19,8 @@ impl ExclusiveProtocol for Ekubo {
         is_exclusive(swap.protocol_component())
     }
 
-    /// The extension authorizes the router, not the taker, so `taker` is unused.
+    /// The extension authorizes the locker, the Tycho router, which is the same whoever calls it,
+    /// so `taker` is unused.
     fn sign(
         &self,
         signer: &ExclusiveSwapSigner,
