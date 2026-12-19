@@ -1529,6 +1529,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1567,6 +1568,7 @@ mod tests {
             Encoder::stamp_exclusive_swaps(
                 Solution::try_from(&quote).unwrap(),
                 &quote,
+                quote.sender(),
                 &signer,
                 0.01,
             )
@@ -1602,6 +1604,7 @@ mod tests {
         let result = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         );
@@ -1692,7 +1695,7 @@ mod tests {
         BigUint::from_bytes_be(&user_data[20..52])
     }
 
-    /// A Curve hop priced with a grant gets a grant signed for the order's sender.
+    /// A Curve hop priced with a grant gets a grant signed for the taker it is given.
     #[test]
     fn test_stamp_exclusive_swaps_curve_grant() {
         let quote = make_order_quote(990_000)
@@ -1702,6 +1705,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1713,6 +1717,37 @@ mod tests {
             .expect("signed");
         assert_eq!(user_data.len(), 193, "the grant size the Curve executor reads");
         assert_eq!(grant_min_amount_in(&user_data), BigUint::from(990_000u64));
+        assert_eq!(&user_data[..20], quote.sender().as_ref(), "grant taker");
+    }
+
+    /// The taker of an exclusive grant is the address that calls the Tycho router: the
+    /// `FyndJITRouter` when the swap goes through it, the order's sender otherwise.
+    #[rstest]
+    #[case::through_jit_router(true, true, UserTransferType::TransferFrom, true)]
+    #[case::straight_to_router(true, false, UserTransferType::TransferFrom, false)]
+    #[case::jit_router_not_deployed(false, true, UserTransferType::TransferFrom, false)]
+    #[case::vault_funded_swap(true, true, UserTransferType::UseVaultsFunds, false)]
+    fn test_grant_taker(
+        #[case] deployed: bool,
+        #[case] requested: bool,
+        #[case] transfer_type: UserTransferType,
+        #[case] jit_router_is_taker: bool,
+    ) {
+        let mut encoder = real_encoder();
+        if deployed {
+            encoder = encoder
+                .with_jit_router(jit_router())
+                .unwrap();
+        }
+        let quote = make_order_quote(990_000);
+        let options = EncodingOptions::new(0.01)
+            .with_jit_router(requested)
+            .with_transfer_type(transfer_type);
+
+        let taker = encoder.grant_taker(&quote, &options);
+
+        let expected = if jit_router_is_taker { &jit_router() } else { quote.sender() };
+        assert_eq!(taker, expected);
     }
 
     /// Each exclusive leg keeps 1% as its fee, and the slippage is 1%. A leg's input floor allows
@@ -1756,6 +1791,7 @@ mod tests {
         let solution = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer,
             0.01,
         )
@@ -1822,6 +1858,7 @@ mod tests {
         let stamped = Encoder::stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
+            quote.sender(),
             &signer(),
             0.01,
         )
