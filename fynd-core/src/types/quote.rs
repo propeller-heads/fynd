@@ -757,10 +757,9 @@ pub struct EncodingOptions {
     /// wire format and is not captured for replay.
     #[serde(skip)]
     calldata_watermark: Option<Vec<u8>>,
-    /// Send the transaction to the chain's `FyndJITRouter` instead of the Tycho router, with
-    /// the same calldata, so a block builder can improve the route just in time. Set by the
-    /// serving layer from request context (never by the caller), so it is not part of the
-    /// wire format.
+    /// Send the transaction to the chain's `FyndJITRouter` instead of the Tycho router, so a
+    /// block builder can improve the route just in time. Set by the serving layer from request
+    /// context (never by the caller), so it is not part of the wire format.
     #[serde(skip)]
     jit_router: bool,
     /// Adjusts each quote's `Solution` before encoding. Not serialized, so it is not in the

@@ -337,8 +337,9 @@ impl Encoder {
     }
 
     /// Sets the chain's `FyndJITRouter`, so a request with [`EncodingOptions::jit_router`] gets a
-    /// transaction sent to it, with the same calldata as a router call. Without it, such a request
-    /// goes to the router. Fails on a chain without a router: there is nothing for it to front.
+    /// transaction sent to it, with the calldata of a router call except that exclusive legs are
+    /// signed for the `FyndJITRouter`. Without it, such a request goes to the router. Fails on
+    /// a chain without a router: there is nothing for it to front.
     pub fn with_jit_router(mut self, jit_router: Bytes) -> Result<Self, SolveError> {
         if self.router_address.is_none() {
             return Err(SolveError::EncodingUnavailable(format!(
@@ -507,7 +508,7 @@ impl Encoder {
         check_exclusive_legs_committed(quote)?;
         let solution = match &self.exclusive_swap_signer {
             Some(signer) => {
-                Self::stamp_exclusive_swaps(solution, quote, signer, encoding_options.slippage())?
+                self.stamp_exclusive_swaps(solution, quote, signer, encoding_options)?
             }
             None => {
                 // Fail fast rather than emit on-chain-invalid unsigned calldata for an
@@ -754,17 +755,33 @@ impl Encoder {
             .map_or_else(|| quote.sender().clone(), |f| f.receiver().clone())
     }
 
+    /// The `FyndJITRouter` a transaction encoded with `encoding_options` is sent to, or `None` when
+    /// it goes to the router.
+    ///
+    /// FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
+    /// A deployment without a FyndJITRouter sends every request to the router.
+    fn jit_router_in_use(&self, encoding_options: &EncodingOptions) -> Option<&Bytes> {
+        let jit_router = self.jit_router_address.as_ref()?;
+        let sends_to_jit_router = encoding_options.jit_router() &&
+            encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds;
+        sends_to_jit_router.then_some(jit_router)
+    }
+
     /// Stamps controller-signed `user_data` onto each exclusive leg of `solution`.
+    ///
+    /// Each leg is signed for the router's caller: the `FyndJITRouter` when the transaction is sent
+    /// to it, otherwise the order's sender.
     ///
     /// A leg is exclusive when its route swap carries a committed amount. Each leg's input floor
     /// allows for the request's slippage plus the fees of the exclusive legs that feed it. The
     /// solution's swaps are built 1:1 from the route's swaps, so they are matched by index.
     /// Returns `solution` unchanged when no leg is exclusive.
     fn stamp_exclusive_swaps(
+        &self,
         solution: Solution,
         quote: &OrderQuote,
         signer: &ExclusiveSwapSigner,
-        slippage: f64,
+        encoding_options: &EncodingOptions,
     ) -> Result<Solution, SolveError> {
         let route = quote.route().ok_or_else(|| {
             SolveError::FailedEncoding("successful quote must have a route".to_string())
@@ -786,6 +803,9 @@ impl Encoder {
         //
         // The fees of exclusive legs upstream lower a leg's input, so its input floor allows for
         // them on top of the slippage.
+        let taker = self
+            .jit_router_in_use(encoding_options)
+            .unwrap_or(quote.sender());
         let fee_shares = upstream_fee_shares(route_swaps);
         let mut swaps = Vec::with_capacity(route_swaps.len());
         for ((solution_swap, route_swap), fee_share) in solution
@@ -808,8 +828,8 @@ impl Encoder {
                     route_swap.component_id()
                 ))
             })?;
-            let leg_slippage = slippage + fee_share;
-            let signed = protocol.sign(signer, route_swap, quote.sender(), leg_slippage);
+            let leg_slippage = encoding_options.slippage() + fee_share;
+            let signed = protocol.sign(signer, route_swap, taker, leg_slippage);
             record_exclusive_signature(route_swap, signed.is_ok());
             swaps.push(solution_swap.with_user_data(signed?));
         }
@@ -979,18 +999,10 @@ impl Encoder {
 
         let value =
             if token_in == router_eth { solution.amount_in().clone() } else { BigUint::ZERO };
-        // FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
-        // A deployment without a FyndJITRouter sends every request to the router.
-        let to = match (&self.jit_router_address, encoding_options.jit_router()) {
-            (Some(jit_router), true)
-                if encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds =>
-            {
-                jit_router.clone()
-            }
-            (_, _) => encoded_solution
-                .interacting_with()
-                .clone(),
-        };
+        let to = self
+            .jit_router_in_use(encoding_options)
+            .unwrap_or(encoded_solution.interacting_with())
+            .clone();
         let mut transaction = Transaction::new(to, value, contract_interaction);
         if encoding_options
             .client_fee_params()
@@ -1499,13 +1511,14 @@ mod tests {
             make_order_quote(990_000).with_route(single_swap_route(ekubo_signed_swap(committed)));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         assert_eq!(
             solution.swaps()[0]
@@ -1537,11 +1550,11 @@ mod tests {
         );
 
         let _ = metrics::with_local_recorder(&recorder, || {
-            Encoder::stamp_exclusive_swaps(
+            real_encoder().stamp_exclusive_swaps(
                 Solution::try_from(&quote).unwrap(),
                 &quote,
                 &signer,
-                0.01,
+                &EncodingOptions::new(0.01),
             )
         });
 
@@ -1572,11 +1585,11 @@ mod tests {
         let quote = make_order_quote(990_000).with_route(single_swap_route(swap));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let result = Encoder::stamp_exclusive_swaps(
+        let result = real_encoder().stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
             &signer,
-            0.01,
+            &EncodingOptions::new(0.01),
         );
 
         assert!(matches!(result, Err(SolveError::FailedEncoding(_))));
@@ -1672,13 +1685,14 @@ mod tests {
             .with_route(single_swap_route(curve_grant_swap(0x11, 0x22, 990_000)));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         let user_data = solution.swaps()[0]
             .user_data()
@@ -1686,6 +1700,41 @@ mod tests {
             .expect("signed");
         assert_eq!(user_data.len(), 193, "the grant size the Curve executor reads");
         assert_eq!(grant_min_amount_in(&user_data), BigUint::from(990_000u64));
+    }
+
+    /// The taker of a Curve grant is the router's caller: the FyndJITRouter when the transaction
+    /// is sent to it, otherwise the order's sender.
+    #[rstest]
+    #[case::router(EncodingOptions::new(0.01), false)]
+    #[case::jit_router(EncodingOptions::new(0.01).with_jit_router(true), true)]
+    #[case::jit_router_with_vault_funds(
+        EncodingOptions::new(0.01)
+            .with_jit_router(true)
+            .with_transfer_type(UserTransferType::UseVaultsFunds),
+        false
+    )]
+    fn test_stamp_exclusive_swaps_grant_taker(
+        #[case] options: EncodingOptions,
+        #[case] taker_is_jit_router: bool,
+    ) {
+        let encoder = real_encoder()
+            .with_jit_router(jit_router())
+            .unwrap();
+        let quote = make_order_quote(990_000)
+            .with_route(single_swap_route(curve_grant_swap(0x11, 0x22, 990_000)));
+        let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
+
+        let solution = encoder
+            .stamp_exclusive_swaps(Solution::try_from(&quote).unwrap(), &quote, &signer, &options)
+            .unwrap();
+
+        let user_data = solution.swaps()[0]
+            .user_data()
+            .clone()
+            .expect("signed");
+        let expected_taker =
+            if taker_is_jit_router { jit_router() } else { quote.sender().clone() };
+        assert_eq!(&user_data[..20], expected_taker.as_ref());
     }
 
     /// Each exclusive leg keeps 1% as its fee, and the slippage is 1%. A leg's input floor allows
@@ -1726,13 +1775,14 @@ mod tests {
         let quote = make_order_quote(980_100).with_route(route);
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         let floors: Vec<BigUint> = solution
             .swaps()
@@ -1792,13 +1842,14 @@ mod tests {
         let signer =
             || ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let stamped = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer(),
-            0.01,
-        )
-        .unwrap();
+        let stamped = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer(),
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
         let groups = tycho_execution::encoding::evm::group_swaps(stamped.swaps());
         assert_eq!(groups.len(), 1, "both hops in one group");
         assert_eq!(groups[0].swaps.len(), 2);
