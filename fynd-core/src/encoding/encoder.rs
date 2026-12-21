@@ -1511,13 +1511,14 @@ mod tests {
             make_order_quote(990_000).with_route(single_swap_route(ekubo_signed_swap(committed)));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         assert_eq!(
             solution.swaps()[0]
@@ -1549,11 +1550,11 @@ mod tests {
         );
 
         let _ = metrics::with_local_recorder(&recorder, || {
-            Encoder::stamp_exclusive_swaps(
+            real_encoder().stamp_exclusive_swaps(
                 Solution::try_from(&quote).unwrap(),
                 &quote,
                 &signer,
-                0.01,
+                &EncodingOptions::new(0.01),
             )
         });
 
@@ -1584,11 +1585,11 @@ mod tests {
         let quote = make_order_quote(990_000).with_route(single_swap_route(swap));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let result = Encoder::stamp_exclusive_swaps(
+        let result = real_encoder().stamp_exclusive_swaps(
             Solution::try_from(&quote).unwrap(),
             &quote,
             &signer,
-            0.01,
+            &EncodingOptions::new(0.01),
         );
 
         assert!(matches!(result, Err(SolveError::FailedEncoding(_))));
@@ -1684,13 +1685,14 @@ mod tests {
             .with_route(single_swap_route(curve_grant_swap(0x11, 0x22, 990_000)));
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         let user_data = solution.swaps()[0]
             .user_data()
@@ -1698,6 +1700,41 @@ mod tests {
             .expect("signed");
         assert_eq!(user_data.len(), 193, "the grant size the Curve executor reads");
         assert_eq!(grant_min_amount_in(&user_data), BigUint::from(990_000u64));
+    }
+
+    /// The taker of a Curve grant is the router's caller: the FyndJITRouter when the transaction
+    /// is sent to it, otherwise the order's sender.
+    #[rstest]
+    #[case::router(EncodingOptions::new(0.01), false)]
+    #[case::jit_router(EncodingOptions::new(0.01).with_jit_router(true), true)]
+    #[case::jit_router_with_vault_funds(
+        EncodingOptions::new(0.01)
+            .with_jit_router(true)
+            .with_transfer_type(UserTransferType::UseVaultsFunds),
+        false
+    )]
+    fn test_stamp_exclusive_swaps_grant_taker(
+        #[case] options: EncodingOptions,
+        #[case] taker_is_jit_router: bool,
+    ) {
+        let encoder = real_encoder()
+            .with_jit_router(jit_router())
+            .unwrap();
+        let quote = make_order_quote(990_000)
+            .with_route(single_swap_route(curve_grant_swap(0x11, 0x22, 990_000)));
+        let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
+
+        let solution = encoder
+            .stamp_exclusive_swaps(Solution::try_from(&quote).unwrap(), &quote, &signer, &options)
+            .unwrap();
+
+        let user_data = solution.swaps()[0]
+            .user_data()
+            .clone()
+            .expect("signed");
+        let expected_taker =
+            if taker_is_jit_router { jit_router() } else { quote.sender().clone() };
+        assert_eq!(&user_data[..20], expected_taker.as_ref());
     }
 
     /// Each exclusive leg keeps 1% as its fee, and the slippage is 1%. A leg's input floor allows
@@ -1738,13 +1775,14 @@ mod tests {
         let quote = make_order_quote(980_100).with_route(route);
         let signer = ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let solution = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer,
-            0.01,
-        )
-        .unwrap();
+        let solution = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer,
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
 
         let floors: Vec<BigUint> = solution
             .swaps()
@@ -1804,13 +1842,14 @@ mod tests {
         let signer =
             || ExclusiveSwapSigner::new(CONTROLLER_KEY.parse().unwrap(), 1, 0, 120, LOCKER);
 
-        let stamped = Encoder::stamp_exclusive_swaps(
-            Solution::try_from(&quote).unwrap(),
-            &quote,
-            &signer(),
-            0.01,
-        )
-        .unwrap();
+        let stamped = real_encoder()
+            .stamp_exclusive_swaps(
+                Solution::try_from(&quote).unwrap(),
+                &quote,
+                &signer(),
+                &EncodingOptions::new(0.01),
+            )
+            .unwrap();
         let groups = tycho_execution::encoding::evm::group_swaps(stamped.swaps());
         assert_eq!(groups.len(), 1, "both hops in one group");
         assert_eq!(groups[0].swaps.len(), 2);
