@@ -337,8 +337,9 @@ impl Encoder {
     }
 
     /// Sets the chain's `FyndJITRouter`, so a request with [`EncodingOptions::jit_router`] gets a
-    /// transaction sent to it, with the same calldata as a router call. Without it, such a request
-    /// goes to the router. Fails on a chain without a router: there is nothing for it to front.
+    /// transaction sent to it, with the calldata of a router call except that exclusive legs are
+    /// signed for the `FyndJITRouter`. Without it, such a request goes to the router. Fails on
+    /// a chain without a router: there is nothing for it to front.
     pub fn with_jit_router(mut self, jit_router: Bytes) -> Result<Self, SolveError> {
         if self.router_address.is_none() {
             return Err(SolveError::EncodingUnavailable(format!(
@@ -507,7 +508,7 @@ impl Encoder {
         check_exclusive_legs_committed(quote)?;
         let solution = match &self.exclusive_swap_signer {
             Some(signer) => {
-                Self::stamp_exclusive_swaps(solution, quote, signer, encoding_options.slippage())?
+                self.stamp_exclusive_swaps(solution, quote, signer, encoding_options)?
             }
             None => {
                 // Fail fast rather than emit on-chain-invalid unsigned calldata for an
@@ -768,15 +769,19 @@ impl Encoder {
 
     /// Stamps controller-signed `user_data` onto each exclusive leg of `solution`.
     ///
+    /// Each leg is signed for the router's caller: the `FyndJITRouter` when the transaction is sent
+    /// to it, otherwise the order's sender.
+    ///
     /// A leg is exclusive when its route swap carries a committed amount. Each leg's input floor
     /// allows for the request's slippage plus the fees of the exclusive legs that feed it. The
     /// solution's swaps are built 1:1 from the route's swaps, so they are matched by index.
     /// Returns `solution` unchanged when no leg is exclusive.
     fn stamp_exclusive_swaps(
+        &self,
         solution: Solution,
         quote: &OrderQuote,
         signer: &ExclusiveSwapSigner,
-        slippage: f64,
+        encoding_options: &EncodingOptions,
     ) -> Result<Solution, SolveError> {
         let route = quote.route().ok_or_else(|| {
             SolveError::FailedEncoding("successful quote must have a route".to_string())
@@ -798,6 +803,9 @@ impl Encoder {
         //
         // The fees of exclusive legs upstream lower a leg's input, so its input floor allows for
         // them on top of the slippage.
+        let taker = self
+            .jit_router_in_use(encoding_options)
+            .unwrap_or(quote.sender());
         let fee_shares = upstream_fee_shares(route_swaps);
         let mut swaps = Vec::with_capacity(route_swaps.len());
         for ((solution_swap, route_swap), fee_share) in solution
@@ -820,8 +828,8 @@ impl Encoder {
                     route_swap.component_id()
                 ))
             })?;
-            let leg_slippage = slippage + fee_share;
-            let signed = protocol.sign(signer, route_swap, quote.sender(), leg_slippage);
+            let leg_slippage = encoding_options.slippage() + fee_share;
+            let signed = protocol.sign(signer, route_swap, taker, leg_slippage);
             record_exclusive_signature(route_swap, signed.is_ok());
             swaps.push(solution_swap.with_user_data(signed?));
         }
