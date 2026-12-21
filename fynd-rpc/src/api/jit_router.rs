@@ -1,9 +1,9 @@
 //! Resolves FyndJITRouter encoding from the request headers.
 //!
 //! The proxy maps a designated API key to the header; Fynd then encodes the quote's transaction
-//! to be sent to the chain's `FyndJITRouter` instead of the Tycho router, with the same calldata
-//! except that exclusive legs are signed for the `FyndJITRouter`, so a block builder can improve
-//! the route just in time. See `fynd_core::encoding::encoder` for where the address comes from.
+//! to be sent to the chain's `FyndJITRouter` instead of the Tycho router, so a block builder can
+//! improve the route just in time. See `fynd_core::encoding::encoder` for where the address comes
+//! from.
 
 use actix_web::http::header::HeaderMap;
 use fynd_core::QuoteRequest;
