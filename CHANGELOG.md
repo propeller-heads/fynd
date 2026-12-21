@@ -1,4 +1,16 @@
 
+## [0.130.0](https://github.com/propeller-heads/fynd/compare/0.129.9...0.130.0) (2026-12-21)
+
+### Features
+
+* **tools:** trace reverts on request and follow the last call ([32947a1](https://github.com/propeller-heads/fynd/commit/32947a1e4a580ba938c04e748c048cfadc27fb69))
+* **tools:** report which contract a dry-run revert came from ([ce6d91e](https://github.com/propeller-heads/fynd/commit/ce6d91e2650d86a869b25deaedf03251bdb27167))
+
+### Bug Fixes
+
+* **encoding:** sign exclusive legs for the JIT router on JIT quotes ([eaca3cd](https://github.com/propeller-heads/fynd/commit/eaca3cde7adcc875388e5746a55c68ca6330bfc2))
+
+
 ## [0.129.9](https://github.com/propeller-heads/fynd/compare/0.129.8...0.129.9) (2026-12-15)
 
 ### Features
