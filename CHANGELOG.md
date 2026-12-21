@@ -3,12 +3,12 @@
 
 ### Features
 
-* **tools:** trace reverts on request and follow the last call ([32947a1](https://github.com/propeller-heads/fynd/commit/32947a1e4a580ba938c04e748c048cfadc27fb69))
-* **tools:** report which contract a dry-run revert came from ([ce6d91e](https://github.com/propeller-heads/fynd/commit/ce6d91e2650d86a869b25deaedf03251bdb27167))
+- Trace a reverted dry-run swap only when you request it with `with_revert_trace`. The trace stops after 2 seconds and reads the revert from each frame's last call. A caught revert is no longer reported, and a token that fails with no message under a pool is named as the origin. **Breaking:** the field is now named `revert_origin`. ([32947a1](https://github.com/propeller-heads/fynd/commit/32947a1e4a580ba938c04e748c048cfadc27fb69))
+- Report which contract a dry-run revert came from. `SwapOutcome::Reverted` now carries the origin, which is the contract that raised the error, or the caller for a delegate call. ([ce6d91e](https://github.com/propeller-heads/fynd/commit/ce6d91e2650d86a869b25deaedf03251bdb27167))
 
 ### Bug Fixes
 
-* **encoding:** sign exclusive legs for the JIT router on JIT quotes ([eaca3cd](https://github.com/propeller-heads/fynd/commit/eaca3cde7adcc875388e5746a55c68ca6330bfc2))
+- Fix simulation failures for quotes sent to the FyndJITRouter, such as CoW Swap's, that route through the Curve pilot pool. Exclusive legs are now signed for the FyndJITRouter when the transaction is sent to it, and for the order's sender otherwise. The docs now note that the calldata of a JIT-routed transaction differs from a router call. ([eaca3cd](https://github.com/propeller-heads/fynd/commit/eaca3cde7adcc875388e5746a55c68ca6330bfc2))
 
 
 ## [0.129.9](https://github.com/propeller-heads/fynd/compare/0.129.8...0.129.9) (2026-12-15)
