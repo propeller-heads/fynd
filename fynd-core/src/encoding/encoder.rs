@@ -754,6 +754,18 @@ impl Encoder {
             .map_or_else(|| quote.sender().clone(), |f| f.receiver().clone())
     }
 
+    /// The `FyndJITRouter` a transaction encoded with `encoding_options` is sent to, or `None` when
+    /// it goes to the router.
+    ///
+    /// FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
+    /// A deployment without a FyndJITRouter sends every request to the router.
+    fn jit_router_in_use(&self, encoding_options: &EncodingOptions) -> Option<&Bytes> {
+        let jit_router = self.jit_router_address.as_ref()?;
+        let sends_to_jit_router = encoding_options.jit_router() &&
+            encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds;
+        sends_to_jit_router.then_some(jit_router)
+    }
+
     /// Stamps controller-signed `user_data` onto each exclusive leg of `solution`.
     ///
     /// A leg is exclusive when its route swap carries a committed amount. Each leg's input floor
@@ -979,18 +991,10 @@ impl Encoder {
 
         let value =
             if token_in == router_eth { solution.amount_in().clone() } else { BigUint::ZERO };
-        // FyndJITRouter has no vault entrypoints: a vault-funded swap keeps going to the router.
-        // A deployment without a FyndJITRouter sends every request to the router.
-        let to = match (&self.jit_router_address, encoding_options.jit_router()) {
-            (Some(jit_router), true)
-                if encoding_options.transfer_type() != &UserTransferType::UseVaultsFunds =>
-            {
-                jit_router.clone()
-            }
-            (_, _) => encoded_solution
-                .interacting_with()
-                .clone(),
-        };
+        let to = self
+            .jit_router_in_use(encoding_options)
+            .unwrap_or(encoded_solution.interacting_with())
+            .clone();
         let mut transaction = Transaction::new(to, value, contract_interaction);
         if encoding_options
             .client_fee_params()
