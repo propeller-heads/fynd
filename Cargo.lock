@@ -2035,17 +2035,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "balancer-maths-rust"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d64ad259dd7ffe34754fb6f6a99e888fd18943bb0e620ae1e4b4e05c4f128f"
-dependencies = [
- "alloy-primitives 1.6.0",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7950,9 +7939,9 @@ dependencies = [
 
 [[package]]
 name = "tycho-client"
-version = "0.550.0"
+version = "0.577.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c885479fec072fa1907879d283596e9079cd6d09b74f45ddd8fdd8806268e51b"
+checksum = "5f8e64dcd0125d5cf66cf6ebd4ffe75d1b50cae0111f9cf87a7fd716a44f9a54"
 dependencies = [
  "async-trait",
  "backoff",
@@ -7981,9 +7970,9 @@ dependencies = [
 
 [[package]]
 name = "tycho-common"
-version = "0.550.0"
+version = "0.577.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68e9f2ae05794a4943c2b9a547779a5939e1361d21a06ca0b759279bb390b99"
+checksum = "8cd32c30f440bc65f8bfdfc3d4a89e7f70fbcc2af565c3e7880ad42ca0d5c8f5"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -8010,9 +7999,9 @@ dependencies = [
 
 [[package]]
 name = "tycho-ethereum"
-version = "0.550.0"
+version = "0.577.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e131de06e5a20b7b44948a5e591daabcd82c293334f13a566ebdbf44bac2ccc"
+checksum = "d604c7febfebbb3e617a9b26134dd3ee0f5a10cab20ae98fcff6f2b2e1d29914"
 dependencies = [
  "alloy",
  "async-trait",
@@ -8032,9 +8021,9 @@ dependencies = [
 
 [[package]]
 name = "tycho-execution"
-version = "0.550.0"
+version = "0.577.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a16b89f682ac7c9b24eff91a8c88e16d4f9b6796b7aa92015726a2e152460639"
+checksum = "e9e792527e07d968e0f319ec9adb0ee29902d17013e1614791d567297fff4217"
 dependencies = [
  "alloy",
  "chrono",
@@ -8056,16 +8045,15 @@ dependencies = [
 
 [[package]]
 name = "tycho-simulation"
-version = "0.550.0"
+version = "0.577.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07d7929ab83010bb77c95dbec56ba38419131789754dce1faa7c5cee278a8268"
+checksum = "219ad51c46d9d8e3dfebc4a35974e1af0c03137ed4f7d0b9454b61b2218cce7b"
 dependencies = [
  "alloy",
  "alloy-chains",
  "alloy-primitives 1.6.0",
  "async-stream",
  "async-trait",
- "balancer-maths-rust",
  "base64 0.22.1",
  "bytes",
  "chrono",
