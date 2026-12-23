@@ -220,8 +220,7 @@ fn reaches_output_avoiding(route: &Route, order: &Order, avoided: &Address) -> b
 /// worker pool allow the wrap.
 ///
 /// Every other route between the two ends converts the token back into itself through other
-/// pools. Such a route beats the 1:1 wrap only when those pools disagree on price, and arbitrage
-/// usually removes that difference before the swap executes.
+/// pools. Such a route rarely beats the 1:1 wrap once the swap executes.
 fn is_native_wrap_order(
     order: &Order,
     wrap: &ProtocolComponent,
