@@ -6,8 +6,8 @@
     "fynd_version": "0.110.0",
     "derived_data": {
       "components_with_spot_prices": 2948,
-      "components_with_depths": 2652,
-      "token_prices": 1814
+      "components_with_depths": 2772,
+      "token_prices": 1806
     }
   },
   "scenarios": [
