@@ -1,4 +1,5 @@
 
+
 ## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
 
 ### Bug Fixes
@@ -7,7 +8,7 @@
 
 ### Other
 
-- Stop streaming Balancer V3, which tycho no longer supports. ([a4e7d2f](https://github.com/propeller-heads/fynd/commit/a4e7d2f1daa052db690903b2c4a3f3a01f390e02))
+- Stop streaming Balancer V3 pools, since tycho no longer supports them. ([a4e7d2f](https://github.com/propeller-heads/fynd/commit/a4e7d2f1daa052db690903b2c4a3f3a01f390e02))
 
 
 ## [0.130.1](https://github.com/propeller-heads/fynd/compare/0.130.0...0.130.1) (2026-12-23)
