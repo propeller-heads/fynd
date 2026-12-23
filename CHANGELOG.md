@@ -1,4 +1,15 @@
 
+## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
+
+### Bug Fixes
+
+- Update tycho to 0.577.0 so swaps can be encoded for the new Uniswap V4 and Ekubo V2 executors once they become active on the router. Executors now switch at a set time per chain. ([a4e7d2f](https://github.com/propeller-heads/fynd/commit/a4e7d2f1daa052db690903b2c4a3f3a01f390e02))
+
+### Other
+
+- Stop streaming Balancer V3, which tycho no longer supports. ([a4e7d2f](https://github.com/propeller-heads/fynd/commit/a4e7d2f1daa052db690903b2c4a3f3a01f390e02))
+
+
 ## [0.130.1](https://github.com/propeller-heads/fynd/compare/0.130.0...0.130.1) (2026-12-23)
 
 ### Bug Fixes
