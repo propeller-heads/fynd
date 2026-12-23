@@ -10,16 +10,15 @@ use tycho_simulation::{
             aero_basic::state::AeroBasicState,
             aerodrome_slipstreams::state::AerodromeSlipstreamsState,
             aerodrome_v1::state::AerodromeV1State,
-            balancer_v3::BalancerV3State,
             curve::CurveState,
             ekubo::state::EkuboState,
             ekubo_v3::state::EkuboV3State,
             erc4626::state::ERC4626State,
             etherfi::state::EtherfiState,
             filters::{
-                balancer_v2_pool_filter, balancer_v3_pool_filter, curve_filter,
-                ekubo_v3_extension_filter, ekubo_v3_extension_filter_with_signed_exclusive_swap,
-                erc4626_filter, fluid_v1_paused_pools_filter, liquidityparty_killed_pools_filter,
+                balancer_v2_pool_filter, curve_filter, ekubo_v3_extension_filter,
+                ekubo_v3_extension_filter_with_signed_exclusive_swap, erc4626_filter,
+                fluid_v1_paused_pools_filter, liquidityparty_killed_pools_filter,
             },
             fluid::FluidV1,
             lido_v4::state::LidoV4State,
@@ -453,11 +452,6 @@ fn register_exchange(
             "vm:balancer_v2",
             tvl_filter.clone(),
             Some(balancer_v2_pool_filter),
-        ),
-        "vm:balancer_v3" => builder.exchange::<BalancerV3State>(
-            "vm:balancer_v3",
-            tvl_filter.clone(),
-            Some(balancer_v3_pool_filter),
         ),
         "uniswap_v4" => builder.exchange::<UniswapV4State>("uniswap_v4", tvl_filter.clone(), None),
         "ekubo_v2" => builder.exchange::<EkuboState>("ekubo_v2", tvl_filter.clone(), None),
@@ -1185,7 +1179,6 @@ mod tests {
     #[rstest::rstest]
     #[case::liquidityparty("vm:liquidityparty")]
     #[case::ring_swap_v2("ring_swap_v2")]
-    #[case::balancer_v3("vm:balancer_v3")]
     #[case::sky("sky")]
     #[case::lido_v4("lido_v4")]
     #[case::etherfi("etherfi")]
