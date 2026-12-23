@@ -3,7 +3,7 @@
 
 ### Bug Fixes
 
-* quote a native wrap order as the wrap alone ([3b81191](https://github.com/propeller-heads/fynd/commit/3b81191af6dec3c20f83f131d33c18bb7dd88ba3))
+- Quote native wrap and unwrap sell orders at the 1:1 wrap rate instead of routing through other pools, which could lose to the wrap by execution time. Orders fall back to the routing algorithm when the request or worker pool rules out the wrap. ([3b81191](https://github.com/propeller-heads/fynd/commit/3b81191af6dec3c20f83f131d33c18bb7dd88ba3))
 
 
 ## [0.130.0](https://github.com/propeller-heads/fynd/compare/0.129.9...0.130.0) (2026-12-21)
