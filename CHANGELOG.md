@@ -1,4 +1,5 @@
 
+
 ## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
 
 ### Bug Fixes
