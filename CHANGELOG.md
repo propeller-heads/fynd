@@ -1,4 +1,11 @@
 
+## [0.130.1](https://github.com/propeller-heads/fynd/compare/0.130.0...0.130.1) (2026-12-23)
+
+### Bug Fixes
+
+* quote a native wrap order as the wrap alone ([3b81191](https://github.com/propeller-heads/fynd/commit/3b81191af6dec3c20f83f131d33c18bb7dd88ba3))
+
+
 ## [0.130.0](https://github.com/propeller-heads/fynd/compare/0.129.9...0.130.0) (2026-12-21)
 
 ### Features
