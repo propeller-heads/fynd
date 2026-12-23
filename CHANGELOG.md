@@ -1,4 +1,11 @@
 
+## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
+
+### Bug Fixes
+
+* **deps:** bump tycho to 0.577.0 ([a4e7d2f](https://github.com/propeller-heads/fynd/commit/a4e7d2f1daa052db690903b2c4a3f3a01f390e02))
+
+
 ## [0.130.1](https://github.com/propeller-heads/fynd/compare/0.130.0...0.130.1) (2026-12-23)
 
 ### Bug Fixes
