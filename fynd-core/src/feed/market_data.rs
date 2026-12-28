@@ -443,6 +443,11 @@ impl<'a> MarketDataView<'a> {
             .or_else(|| self.guard.gas_price())
     }
 
+    /// The newest signed Pyth report, for Curve pools whose policy checks a swap against one.
+    pub(crate) fn pyth_report(&self) -> &LatestPythReport {
+        self.guard.pyth_report()
+    }
+
     /// Returns the block info for the last base-state update.
     pub fn last_updated(&self) -> Option<&BlockInfo> {
         self.guard.last_updated()

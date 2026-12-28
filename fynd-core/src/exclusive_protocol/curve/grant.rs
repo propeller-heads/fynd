@@ -131,7 +131,11 @@ pub(super) fn sign_grant(
 ///
 /// # Errors
 /// Errors if the fee does not fit in a `u64`, which a `min_fee` within the denominator rules out.
-fn derive_grant_fee(gross: &BigUint, committed: &BigUint, min_fee: u64) -> Result<u64, SolveError> {
+pub(super) fn derive_grant_fee(
+    gross: &BigUint,
+    committed: &BigUint,
+    min_fee: u64,
+) -> Result<u64, SolveError> {
     if committed >= gross {
         return Ok(min_fee);
     }

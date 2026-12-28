@@ -130,7 +130,10 @@ impl PythReport {
 
         let mut found = None;
         let mut seen_feed_ids = Vec::with_capacity(header.feed_count);
-        for feed in payload[HEADER_BYTES..].chunks_exact(FEED_BYTES) {
+        for feed in payload[HEADER_BYTES..]
+            .as_chunks::<FEED_BYTES>()
+            .0
+        {
             let parsed = parse_feed(feed, header.message_us)?;
             if seen_feed_ids.contains(&parsed.feed_id) {
                 return Err(ReportError::DuplicateFeed(parsed.feed_id));
@@ -418,17 +421,37 @@ fn handle_response(response: AnyResponse, feed_id: u32, latest: &LatestPythRepor
     }
 }
 
+/// Signed Pyth reports for tests.
 #[cfg(test)]
-mod tests {
-    use rstest::rstest;
+pub(crate) mod test_reports {
+    use std::sync::Arc;
 
-    use super::*;
+    use alloy::primitives::U256;
+    use tycho_simulation::tycho_common::Bytes;
+
+    use super::{PythReport, BANK_CHANNEL_ID, ETH_USD_FEED_ID};
 
     /// A BTC/USD (feed 1) and ETH/USD (feed 2) update on channel 4, signed by Pyth and recorded in
     /// `curvefi/pyth-report-bank` (`tests/fixtures/btc_eth_usd.json`). Pyth's own parse: BTC
     /// 7385842700888e-8, ETH 205717841552e-8, both observed at 1794348561000000 us.
-    const RECORDED_UPDATE: &str = "2a22999a960277502dd63229b12e7296bd0e353a02928ae3cac8c2644fe97c3cfb4087a900184df9f57a8cdd2053867d917baf6cb15d0fd3b22315043a8c40d3a3d6d2be00004493c7d37500065ff35494e6400402000000010300000006b7a687d25804fff80c0100065ff35494e6400000000203000000002fe5bd269004fff80c0100065ff35494e640";
-    const RECORDED_OBSERVATION_US: u64 = 1_794_348_561_000_000;
+    pub(crate) const RECORDED_UPDATE: &str = "2a22999a960277502dd63229b12e7296bd0e353a02928ae3cac8c2644fe97c3cfb4087a900184df9f57a8cdd2053867d917baf6cb15d0fd3b22315043a8c40d3a3d6d2be00004493c7d37500065ff35494e6400402000000010300000006b7a687d25804fff80c0100065ff35494e6400000000203000000002fe5bd269004fff80c0100065ff35494e640";
+    pub(crate) const RECORDED_OBSERVATION_US: u64 = 1_794_348_561_000_000;
+
+    /// The recorded ETH/USD report, with its price set to `price` (18 decimals). Only the parsed
+    /// price changes: the signed update stays the recorded one.
+    pub(crate) fn eth_report(price: U256) -> Arc<PythReport> {
+        let update = Bytes::from(alloy::hex::decode(RECORDED_UPDATE).expect("hex"));
+        let report =
+            PythReport::from_evm_update(update, ETH_USD_FEED_ID, BANK_CHANNEL_ID).expect("report");
+        Arc::new(PythReport { price, ..report })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::{test_reports::*, *};
 
     fn recorded_update() -> Vec<u8> {
         alloy::hex::decode(RECORDED_UPDATE).expect("hex")

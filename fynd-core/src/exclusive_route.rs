@@ -1,7 +1,7 @@
 //! The rules a route with an exclusive leg must follow, and the route output an exclusive leg
 //! produces.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use metrics::{counter, gauge};
 use num_bigint::BigUint;
@@ -13,7 +13,8 @@ use tycho_simulation::tycho_common::models::Address;
 use crate::{
     bps,
     derived::TokenGasPrices,
-    exclusive_protocol::protocol_of,
+    exclusive_protocol::{protocol_of, SettleContext},
+    feed::pyth_report::PythReport,
     types::{Commitment, OrderQuote, SurplusInfo, Swap},
 };
 
@@ -325,27 +326,13 @@ pub(crate) fn pin_commitment(
         .and_then(|route| exclusive_legs(route.swaps(), &route.output_token()?))
         .unwrap_or_default();
 
-    let parts = surplus_parts(&legs, &surplus_amount);
-
     if let Some(route) = surplus_quote.route_mut() {
+        let committed = committed_leg_amounts(route.swaps(), &legs, &surplus_amount);
         let swaps = route.swaps_mut();
-        for (leg, captured) in legs.iter().zip(parts) {
-            let Some(swap) = swaps.get_mut(leg.index) else {
-                continue;
-            };
-            // Convert into the leg's own token at the average price of the pools after the leg,
-            // rounding down so any error is taken from the protocol, not the user. The user gets
-            // at least the committed amount when those pools give less per unit as their input
-            // grows. A leg that outputs the route's output token converts at a price of exactly 1.
-            let (numerator, denominator) = &leg.route_output;
-            let captured_swap_amount_out = &captured * swap.amount_out() * denominator / numerator;
-            debug_assert!(
-                captured_swap_amount_out <= *swap.amount_out(),
-                "captured amount ({captured_swap_amount_out}) must not exceed the leg's output ({})",
-                swap.amount_out(),
-            );
-            let committed_swap_amount_out = swap.amount_out() - &captured_swap_amount_out;
-            swap.set_committed_amount_out(committed_swap_amount_out);
+        for (leg, committed_swap_amount_out) in legs.iter().zip(committed) {
+            if let Some(swap) = swaps.get_mut(leg.index) {
+                swap.set_committed_amount_out(committed_swap_amount_out);
+            }
         }
     }
 
@@ -358,6 +345,118 @@ pub(crate) fn pin_commitment(
 
     let surplus_info = SurplusInfo::new(surplus_amount, committed_amount_out);
     surplus_quote.with_surplus(surplus_info)
+}
+
+/// The committed output of each of `legs`, the exclusive legs of `swaps`, when the route captures
+/// `surplus` above its commitment. Each leg captures its part of the surplus (see
+/// [`surplus_parts`]) in its own token. A leg past the end of `swaps` commits nothing.
+fn committed_leg_amounts(swaps: &[Swap], legs: &[ExclusiveLeg], surplus: &BigUint) -> Vec<BigUint> {
+    let parts = surplus_parts(legs, surplus);
+    let mut committed = Vec::with_capacity(legs.len());
+    for (leg, captured) in legs.iter().zip(parts) {
+        let Some(swap) = swaps.get(leg.index) else {
+            committed.push(BigUint::ZERO);
+            continue;
+        };
+        // Convert into the leg's own token at the average price of the pools after the leg,
+        // rounding down so any error is taken from the protocol, not the user. The user gets at
+        // least the committed amount when those pools give less per unit as their input grows. A
+        // leg that outputs the route's output token converts at a price of exactly 1.
+        let (numerator, denominator) = &leg.route_output;
+        let captured_swap_amount_out = &captured * swap.amount_out() * denominator / numerator;
+        debug_assert!(
+            captured_swap_amount_out <= *swap.amount_out(),
+            "captured amount ({captured_swap_amount_out}) must not exceed the leg's output ({})",
+            swap.amount_out(),
+        );
+        committed.push(swap.amount_out() - &captured_swap_amount_out);
+    }
+    committed
+}
+
+/// A commitment after each exclusive leg's protocol priced the leg as it settles on chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Settlement {
+    /// The route `amount_out` the user gets.
+    pub(crate) committed_amount_out: BigUint,
+    /// The signed price report each leg was quoted with, by the leg's position in the route.
+    pub(crate) price_reports: Vec<(usize, Arc<PythReport>)>,
+}
+
+/// Prices each exclusive leg of `swaps` as it settles on chain, given the commitment
+/// `committed_amount_out` of a route that pays `candidate`, and lowers the commitment by what the
+/// legs pay out below their committed output. A leg whose protocol charges more than the grant fee
+/// (a toxic swap through a Curve pool whose policy checks a Pyth report) pays out less.
+///
+/// Returns `None` when a leg cannot be quoted (no fresh report, a pricing failure), when a leg pays
+/// out less on a route with more than one exclusive leg ([`pin_commitment`] would split the
+/// shortfall between the legs, not charge it to the leg that pays less), or when the lowered
+/// commitment no longer pays `public_reference`: its output, and its output net of gas.
+pub(crate) fn settle_commitment(
+    swaps: &[Swap],
+    output_token: &Address,
+    candidate: RouteOutput<'_>,
+    public_reference: Option<RouteOutput<'_>>,
+    committed_amount_out: BigUint,
+    context: &SettleContext,
+) -> Option<Settlement> {
+    let legs = exclusive_legs(swaps, output_token)?;
+    let surplus = candidate
+        .amount_out
+        .checked_sub(&committed_amount_out)?;
+    let committed = committed_leg_amounts(swaps, &legs, &surplus);
+
+    let mut route_shortfall = BigUint::ZERO;
+    let mut price_reports = Vec::new();
+    for (leg, leg_committed) in legs.iter().zip(committed) {
+        let swap = swaps.get(leg.index)?;
+        let settlement = match protocol_of(swap)?.settle(swap, &leg_committed, context) {
+            Ok(settlement) => settlement,
+            Err(refusal) => {
+                counter!("exclusive_leg_refused_total", "reason" => refusal.reason()).increment(1);
+                warn!(component = swap.component_id(), %refusal, "exclusive leg refused");
+                return None;
+            }
+        };
+        if let Some(report) = settlement.report {
+            price_reports.push((leg.index, report));
+        }
+        let Some(swap_shortfall) = leg_committed.checked_sub(&settlement.amount_out) else {
+            continue;
+        };
+        if swap_shortfall == BigUint::ZERO {
+            continue;
+        }
+        counter!("exclusive_leg_pays_less_total").increment(1);
+        if legs.len() > 1 {
+            return None;
+        }
+        // Convert into the route's output token at the average price of the pools after the leg,
+        // rounding up so the commitment never exceeds what the route pays.
+        let (numerator, denominator) = &leg.route_output;
+        let scale = denominator * swap.amount_out();
+        route_shortfall += (swap_shortfall * numerator + &scale - 1u8) / scale;
+    }
+
+    let committed_amount_out = committed_amount_out.checked_sub(&route_shortfall)?;
+    if let Some(public_reference) = public_reference {
+        let gas_cost = candidate.amount_out - candidate.amount_out_net_gas;
+        if committed_amount_out < *public_reference.amount_out ||
+            committed_amount_out < public_reference.amount_out_net_gas + &gas_cost
+        {
+            return None;
+        }
+    }
+    Some(Settlement { committed_amount_out, price_reports })
+}
+
+/// Attaches each report of `price_reports` to the swap at its position in `swaps`.
+pub(crate) fn attach_price_reports(swaps: &mut [Swap], price_reports: &[(usize, Arc<PythReport>)]) {
+    for (index, report) in price_reports {
+        if let Some(swap) = swaps.get_mut(*index) {
+            swap.set_price_report(Arc::clone(report));
+        }
+    }
 }
 
 /// Splits `surplus` between `legs`, in proportion to the route output each produces, rounded down
@@ -585,6 +684,144 @@ mod tests {
         assert_eq!(shares.len(), expected.len());
         for (share, expected) in shares.iter().zip(expected) {
             assert!((share - expected).abs() < 1e-9, "shares {shares:?}");
+        }
+    }
+
+    mod settle {
+        use alloy::primitives::U256;
+        use tycho_simulation::tycho_common::simulation::protocol_sim::ProtocolSim;
+
+        use super::*;
+        use crate::{
+            exclusive_protocol::test_curve::{
+                report_policy, usdc, usdc_weth_state, usdc_weth_swap, weth, USDC_WETH_PRICE,
+            },
+            feed::pyth_report::test_reports::eth_report,
+        };
+
+        /// The context with the recorded ETH/USD report at `price` (18 decimals).
+        fn context_at(price: u128) -> SettleContext {
+            SettleContext::new(Some(eth_report(U256::from(price))))
+        }
+
+        /// A route of one swap of USDC for WETH through a pool whose policy checks a report, the
+        /// output it pays at the pool's minimum fee, and a commitment 10 bp below that.
+        fn reported_route() -> (Vec<Swap>, BigUint, BigUint) {
+            let swap = usdc_weth_swap(report_policy());
+            let amount_out = swap.amount_out().clone();
+            let committed = &amount_out * 9_990u32 / 10_000u32;
+            (vec![swap], amount_out, committed)
+        }
+
+        fn settle(
+            swaps: &[Swap],
+            amount_out: &BigUint,
+            public_reference: Option<&BigUint>,
+            committed: BigUint,
+            context: &SettleContext,
+        ) -> Option<Settlement> {
+            settle_commitment(
+                swaps,
+                &weth().address,
+                RouteOutput { amount_out, amount_out_net_gas: amount_out },
+                public_reference.map(|reference| RouteOutput {
+                    amount_out: reference,
+                    amount_out_net_gas: reference,
+                }),
+                committed,
+                context,
+            )
+        }
+
+        #[test]
+        fn test_settle_commitment_non_toxic() {
+            let (swaps, amount_out, committed) = reported_route();
+            let context = context_at(USDC_WETH_PRICE);
+
+            let settlement =
+                settle(&swaps, &amount_out, None, committed.clone(), &context).expect("settlement");
+
+            assert_eq!(settlement.committed_amount_out, committed);
+            let report = context
+                .pyth_report()
+                .expect("report")
+                .clone();
+            assert_eq!(settlement.price_reports, vec![(0, report)]);
+        }
+
+        #[test]
+        fn test_settle_commitment_toxic() {
+            let (swaps, amount_out, committed) = reported_route();
+            let context = context_at(USDC_WETH_PRICE / 100 * 105);
+            let swap = &swaps[0];
+            let leg = crate::exclusive_protocol::protocol_of(swap)
+                .expect("exclusive leg")
+                .settle(swap, &committed, &context)
+                .expect("leg settlement");
+
+            let settlement =
+                settle(&swaps, &amount_out, None, committed.clone(), &context).expect("settlement");
+
+            assert!(leg.amount_out < committed);
+            assert_eq!(settlement.committed_amount_out, leg.amount_out);
+        }
+
+        #[test]
+        fn test_settle_commitment_toxic_below_public() {
+            let (swaps, amount_out, committed) = reported_route();
+            let context = context_at(USDC_WETH_PRICE / 100 * 105);
+            let public = &amount_out * 9_900u32 / 10_000u32;
+
+            let settlement = settle(&swaps, &amount_out, Some(&public), committed, &context);
+
+            assert_eq!(settlement, None);
+        }
+
+        #[test]
+        fn test_settle_commitment_without_report() {
+            let (swaps, amount_out, committed) = reported_route();
+
+            let settlement =
+                settle(&swaps, &amount_out, None, committed, &SettleContext::default());
+
+            assert_eq!(settlement, None);
+        }
+
+        #[test]
+        fn test_settle_commitment_toxic_leg_among_several() {
+            // USDC to WETH and back through the same pool: at a report 5% above the pool's price
+            // the first leg is toxic, and the route has a second exclusive leg.
+            let first = usdc_weth_swap(report_policy());
+            let view = usdc_weth_state(report_policy())
+                .exclusive_view()
+                .expect("exclusive view");
+            let back_out = view
+                .get_amount_out(first.amount_out().clone(), &weth(), &usdc())
+                .expect("amount out")
+                .amount;
+            let second = Swap::new(
+                "curve".to_string(),
+                "vm:curve".to_string(),
+                weth().address,
+                usdc().address,
+                first.amount_out().clone(),
+                back_out.clone(),
+                BigUint::ZERO,
+                first.protocol_component().clone(),
+                Box::new(view),
+            );
+            let committed = &back_out * 9_990u32 / 10_000u32;
+
+            let settlement = settle_commitment(
+                &[first, second],
+                &usdc().address,
+                RouteOutput { amount_out: &back_out, amount_out_net_gas: &back_out },
+                None,
+                committed,
+                &context_at(USDC_WETH_PRICE / 100 * 105),
+            );
+
+            assert_eq!(settlement, None);
         }
     }
 }

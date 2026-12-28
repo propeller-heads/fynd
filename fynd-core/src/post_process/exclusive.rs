@@ -8,9 +8,10 @@ use tycho_simulation::tycho_common::models::protocol::ProtocolComponent;
 
 use crate::{
     algorithm::paths::read_market,
+    exclusive_protocol::SettleContext,
     exclusive_route::{
-        exclusive_route_shape, matched_commitment, routes_through_exclusive, ExclusiveRouteShape,
-        RouteOutput, USER_IMPROVEMENT_SHARE_BPS,
+        exclusive_route_shape, matched_commitment, routes_through_exclusive, settle_commitment,
+        ExclusiveRouteShape, RouteOutput, USER_IMPROVEMENT_SHARE_BPS,
     },
     feed::{
         events::{EventError, MarketEvent, MarketEventHandler},
@@ -89,6 +90,13 @@ impl RoutePostProcessor for ExclusiveSwapReplacer {
         {
             return None;
         }
+        let settle_context = SettleContext::current(
+            request
+                .market()
+                .read()
+                .await
+                .pyth_report(),
+        );
         let market = request.market().with_exclusive_views();
         let liquidity = match read_market(&market, request.label().cloned()).await {
             Ok(view) => ReplacementLiquidity::from_market_for_route(
@@ -102,8 +110,13 @@ impl RoutePostProcessor for ExclusiveSwapReplacer {
                 return None;
             }
         };
-        ReplacementSolver::new(liquidity, request, route, ExclusiveReplacementFinder)
-            .and_then(ReplacementSolver::apply_best_replacements)
+        ReplacementSolver::new(
+            liquidity,
+            request,
+            route,
+            ExclusiveReplacementFinder { settle_context },
+        )
+        .and_then(ReplacementSolver::apply_best_replacements)
     }
 }
 
@@ -114,7 +127,10 @@ fn is_exclusive_member(view: &MarketDataView<'_>, component: &ProtocolComponent)
 
 /// Replaces a target with one exclusive leg, or splits a target, one swap or a segment, between its
 /// swaps and the exclusive leg's pool.
-struct ExclusiveReplacementFinder;
+struct ExclusiveReplacementFinder {
+    /// What the exclusive legs are settled with: the Pyth report the order is quoted with.
+    settle_context: SettleContext,
+}
 
 /// An exclusive leg fills partially, so it takes the default rule of
 /// [`ReplacementFinder::can_replace_target`]: a target at any index of the route, also in a route
@@ -130,13 +146,14 @@ impl ReplacementFinder for ExclusiveReplacementFinder {
     ) -> Option<CandidateRoute> {
         let full_replacement =
             replace_with_swap(swap, target, route_swaps, evaluator, min_net_amount_out)
-                .and_then(|route| ExclusiveReplacementFinder.commit(route, evaluator));
+                .and_then(|route| self.commit(route, evaluator));
         let min_split_net_amount_out = full_replacement
             .as_ref()
             .map_or(min_net_amount_out, CandidateRoute::net_amount_out);
         let split_replacement =
             SplitSearcher::new(swap, target, route_swaps, evaluator, min_split_net_amount_out)
-                .and_then(SplitSearcher::find_best_split_route);
+                .and_then(SplitSearcher::find_best_split_route)
+                .and_then(|route| self.commit(route, evaluator));
         split_replacement.or(full_replacement)
     }
 
@@ -154,9 +171,10 @@ impl ReplacementFinder for ExclusiveReplacementFinder {
 const MIN_EXCLUSIVE_ROUNDS: usize = 2;
 
 impl ExclusiveReplacementFinder {
-    /// Commits `candidate` to the amount that matches the original route. `None` when the route
-    /// has no valid exclusive leg, or the commitment rule rejects it: the candidate is below the
-    /// original route net of gas or in amount out.
+    /// Commits `candidate` to the amount that matches the original route, after its exclusive legs
+    /// are priced as they settle on chain (see `settle_commitment`). `None` when the route has no
+    /// valid exclusive leg, the commitment rule rejects it (the candidate is below the original
+    /// route net of gas or in amount out), or the settlement drops it.
     fn commit(
         &self,
         candidate: CandidateRoute,
@@ -175,18 +193,29 @@ impl ExclusiveReplacementFinder {
             .net_amount_out()
             .to_biguint()
             .unwrap_or_default();
-        let committed_amount_out = matched_commitment(
-            RouteOutput {
-                amount_out: evaluator.original_amount_out(),
-                amount_out_net_gas: &original_net_amount_out,
-            },
-            RouteOutput {
-                amount_out: candidate.amount_out(),
-                amount_out_net_gas: &candidate_net_amount_out,
-            },
-            *USER_IMPROVEMENT_SHARE_BPS,
+        let original = RouteOutput {
+            amount_out: evaluator.original_amount_out(),
+            amount_out_net_gas: &original_net_amount_out,
+        };
+        let candidate_output = RouteOutput {
+            amount_out: candidate.amount_out(),
+            amount_out_net_gas: &candidate_net_amount_out,
+        };
+        let committed_amount_out =
+            matched_commitment(original, candidate_output, *USER_IMPROVEMENT_SHARE_BPS)?;
+        let settlement = settle_commitment(
+            candidate.swaps(),
+            evaluator.output_token(),
+            candidate_output,
+            Some(original),
+            committed_amount_out,
+            &self.settle_context,
         )?;
-        Some(candidate.with_commitment(committed_amount_out))
+        Some(
+            candidate
+                .with_price_reports(&settlement.price_reports)
+                .with_commitment(settlement.committed_amount_out),
+        )
     }
 }
 
@@ -316,8 +345,7 @@ impl<'a> SplitSearcher<'a> {
                 upper_net = self.simulate_split(upper_fraction);
             }
         }
-        let candidate = self.best.take()?;
-        ExclusiveReplacementFinder.commit(candidate, self.evaluator)
+        self.best.take()
     }
 
     /// Simulates the split at `exclusive_fraction` and records it if it is the best so far.

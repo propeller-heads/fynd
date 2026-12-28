@@ -530,6 +530,8 @@ struct MarketStores {
     derived_data: SharedDerivedDataRef,
     market_event_tx: broadcast::Sender<MarketEvent>,
     derived_event_tx: broadcast::Sender<DerivedDataEvent>,
+    /// The newest signed Pyth report, which the market state also holds, for the router.
+    pyth_report: LatestPythReport,
 }
 
 /// The market tasks that are built but not yet started.
@@ -1112,7 +1114,7 @@ impl FyndBuilder {
         let market_data = MarketData::new(Arc::new(RwLock::new(
             MarketState::new()
                 .with_grantor(grantor)
-                .with_pyth_report(pyth_report),
+                .with_pyth_report(pyth_report.clone()),
         )));
 
         let tycho_feed_config = TychoFeedConfig::new(
@@ -1190,7 +1192,13 @@ impl FyndBuilder {
         let metrics_sampler =
             MetricsSampler::new(market_data.clone(), defaults::METRICS_SAMPLE_INTERVAL);
 
-        let stores = MarketStores { market_data, derived_data, market_event_tx, derived_event_tx };
+        let stores = MarketStores {
+            market_data,
+            derived_data,
+            market_event_tx,
+            derived_event_tx,
+            pyth_report,
+        };
         let services = MarketServices {
             tycho_feed,
             gas_price_fetcher,
@@ -1406,7 +1414,8 @@ impl FyndBuilder {
             router_config = router_config.with_max_transaction_gas(max_transaction_gas);
         }
         let mut router = WorkerPoolRouter::new(solver_pool_handles, router_config, encoder)
-            .with_derived_data(Arc::clone(&stores.derived_data));
+            .with_derived_data(Arc::clone(&stores.derived_data))
+            .with_pyth_report(stores.pyth_report.clone());
         if let Some(simulator) = quote_simulator {
             router = router.with_simulator(simulator);
         }
@@ -1459,7 +1468,13 @@ impl FyndBuilder {
     /// cannot be set up.
     pub fn build_market(mut self) -> Result<MarketFeed, SolverBuildError> {
         let (stores, services) = self.assemble_market(None)?;
-        let MarketStores { market_data, derived_data, market_event_tx, derived_event_tx } = stores;
+        let MarketStores {
+            market_data,
+            derived_data,
+            market_event_tx,
+            derived_event_tx,
+            pyth_report: _,
+        } = stores;
         let tasks = services.start(TychoFeed::run);
         Ok(MarketFeed {
             market_data,
@@ -1565,7 +1580,14 @@ impl FyndBuilder {
         Fut: Future<Output = Result<(), DataFeedError>> + Send + 'static,
     {
         let BuiltComponents {
-            stores: MarketStores { market_data, derived_data, market_event_tx, derived_event_tx: _ },
+            stores:
+                MarketStores {
+                    market_data,
+                    derived_data,
+                    market_event_tx,
+                    derived_event_tx: _,
+                    pyth_report: _,
+                },
             services,
             router_fee_fetcher,
             router,
