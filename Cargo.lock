@@ -8253,8 +8253,7 @@ dependencies = [
 [[package]]
 name = "tycho-client"
 version = "0.577.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f8e64dcd0125d5cf66cf6ebd4ffe75d1b50cae0111f9cf87a7fd716a44f9a54"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
 dependencies = [
  "async-trait",
  "backoff",
@@ -8284,8 +8283,7 @@ dependencies = [
 [[package]]
 name = "tycho-common"
 version = "0.577.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cd32c30f440bc65f8bfdfc3d4a89e7f70fbcc2af565c3e7880ad42ca0d5c8f5"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -8313,8 +8311,7 @@ dependencies = [
 [[package]]
 name = "tycho-ethereum"
 version = "0.577.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d604c7febfebbb3e617a9b26134dd3ee0f5a10cab20ae98fcff6f2b2e1d29914"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
 dependencies = [
  "alloy",
  "async-trait",
@@ -8335,8 +8332,7 @@ dependencies = [
 [[package]]
 name = "tycho-execution"
 version = "0.577.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9e792527e07d968e0f319ec9adb0ee29902d17013e1614791d567297fff4217"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
 dependencies = [
  "alloy",
  "chrono",
@@ -8359,8 +8355,7 @@ dependencies = [
 [[package]]
 name = "tycho-simulation"
 version = "0.577.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "219ad51c46d9d8e3dfebc4a35974e1af0c03137ed4f7d0b9454b61b2218cce7b"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
 dependencies = [
  "alloy",
  "alloy-chains",

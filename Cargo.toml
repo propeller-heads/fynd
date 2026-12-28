@@ -177,8 +177,10 @@ metrics-exporter-prometheus = "0.16"
 metrics-util = "0.20"
 
 # Tycho
-tycho-execution = ">=0.577.0"
-tycho-simulation = ">=0.577.0"
+# Stacked on propeller-heads/tycho#2083 (Curve v2 policy fees), cherry-picked onto tycho 0.577.0.
+# Replace with its release before merging.
+tycho-execution = { git = "https://github.com/propeller-heads/tycho", branch = "curve-fyndamm-2/kt/ENG-6524-sim-fees-on-0.577" }
+tycho-simulation = { git = "https://github.com/propeller-heads/tycho", branch = "curve-fyndamm-2/kt/ENG-6524-sim-fees-on-0.577" }
 typetag = "0.2"
 
 # Compression
