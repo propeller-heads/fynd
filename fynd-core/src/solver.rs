@@ -47,6 +47,7 @@ use crate::{
         gas::GasPriceFetcher,
         market_data::{MarketData, MarketState},
         metrics_sampler::MetricsSampler,
+        pyth_report::{LatestPythReport, PythReportFeed},
         tycho_feed::{PendingFeedSetup, TychoFeed},
         DataFeedError, TychoFeedConfig,
     },
@@ -542,6 +543,8 @@ struct MarketServices {
     computation_manager: ComputationManager,
     computation_event_rx: broadcast::Receiver<MarketEvent>,
     metrics_sampler: MetricsSampler,
+    /// The Pyth report stream, when the deployment signs grants and has a Pyth Pro key.
+    pyth_report_feed: Option<PythReportFeed>,
 }
 
 /// All components produced by [`FyndBuilder::assemble_components`], consumed by
@@ -1101,8 +1104,16 @@ impl FyndBuilder {
         &mut self,
         grantor: Option<Grantor>,
     ) -> Result<(MarketStores, MarketServices), SolverBuildError> {
-        let market_data =
-            MarketData::new(Arc::new(RwLock::new(MarketState::new().with_grantor(grantor))));
+        let pyth_report = LatestPythReport::default();
+        // Only a deployment that signs grants quotes the pools whose policy needs a report.
+        let pyth_report_feed = grantor
+            .as_ref()
+            .and_then(|_| PythReportFeed::from_env(pyth_report.clone()));
+        let market_data = MarketData::new(Arc::new(RwLock::new(
+            MarketState::new()
+                .with_grantor(grantor)
+                .with_pyth_report(pyth_report),
+        )));
 
         let tycho_feed_config = TychoFeedConfig::new(
             std::mem::take(&mut self.tycho_url),
@@ -1186,6 +1197,7 @@ impl FyndBuilder {
             computation_manager,
             computation_event_rx,
             metrics_sampler,
+            pyth_report_feed,
         };
         Ok((stores, services))
     }
@@ -1568,6 +1580,7 @@ impl FyndBuilder {
             feed_handle,
             gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             computation_handle,
             computation_shutdown_tx,
         } = services.start(|tycho_feed| run_feed(tycho_feed, pending_indexers));
@@ -1585,6 +1598,7 @@ impl FyndBuilder {
             feed_handle,
             gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             router_fee_handle,
             computation_handle,
             computation_shutdown_tx,
@@ -1600,6 +1614,7 @@ struct MarketTasks {
     feed_handle: JoinHandle<()>,
     gas_price_handle: JoinHandle<()>,
     metrics_sampler_handle: JoinHandle<()>,
+    pyth_report_handle: JoinHandle<()>,
     computation_handle: JoinHandle<()>,
     computation_shutdown_tx: broadcast::Sender<()>,
 }
@@ -1611,6 +1626,7 @@ impl MarketTasks {
         self.feed_handle.abort();
         self.gas_price_handle.abort();
         self.metrics_sampler_handle.abort();
+        self.pyth_report_handle.abort();
     }
 }
 
@@ -1630,6 +1646,7 @@ impl MarketServices {
             computation_manager,
             computation_event_rx,
             metrics_sampler,
+            pyth_report_feed,
         } = self;
         let (computation_shutdown_tx, computation_shutdown_rx) = broadcast::channel(1);
 
@@ -1644,6 +1661,11 @@ impl MarketServices {
             gas_price_fetcher.run().await;
         });
         let metrics_sampler_handle = tokio::spawn(async move { metrics_sampler.run().await });
+        let pyth_report_handle = tokio::spawn(async move {
+            if let Some(feed) = pyth_report_feed {
+                feed.run().await;
+            }
+        });
         let computation_handle = tokio::spawn(async move {
             computation_manager
                 .run(computation_event_rx, computation_shutdown_rx)
@@ -1653,6 +1675,7 @@ impl MarketServices {
             feed_handle,
             gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             computation_handle,
             computation_shutdown_tx,
         }
@@ -1774,6 +1797,7 @@ pub struct Solver {
     feed_handle: JoinHandle<()>,
     gas_price_handle: JoinHandle<()>,
     metrics_sampler_handle: JoinHandle<()>,
+    pyth_report_handle: JoinHandle<()>,
     router_fee_handle: JoinHandle<()>,
     computation_handle: JoinHandle<()>,
     computation_shutdown_tx: broadcast::Sender<()>,
@@ -2047,6 +2071,7 @@ impl Solver {
         let feed_handle = tokio::spawn(futures::future::pending::<()>());
         let gas_price_handle = tokio::spawn(async { /* no-op */ });
         let metrics_sampler_handle = tokio::spawn(async { /* no-op */ });
+        let pyth_report_handle = tokio::spawn(async { /* no-op */ });
         let router_fee_handle = tokio::spawn(async { /* no-op */ });
 
         Ok(Solver {
@@ -2058,6 +2083,7 @@ impl Solver {
             feed_handle,
             gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             router_fee_handle,
             computation_handle,
             computation_shutdown_tx,
@@ -2076,6 +2102,7 @@ impl Solver {
         self.feed_handle.abort();
         self.gas_price_handle.abort();
         self.metrics_sampler_handle.abort();
+        self.pyth_report_handle.abort();
         self.router_fee_handle.abort();
     }
 
@@ -2090,6 +2117,7 @@ impl Solver {
             feed_handle: self.feed_handle,
             gas_price_handle: self.gas_price_handle,
             metrics_sampler_handle: self.metrics_sampler_handle,
+            pyth_report_handle: self.pyth_report_handle,
             router_fee_handle: self.router_fee_handle,
             computation_handle: self.computation_handle,
             computation_shutdown_tx: self.computation_shutdown_tx,
@@ -2119,6 +2147,8 @@ pub struct SolverParts {
     gas_price_handle: JoinHandle<()>,
     /// Background task exporting per-protocol market metrics.
     metrics_sampler_handle: JoinHandle<()>,
+    /// Background task streaming signed Pyth reports. Ends at once when no stream is configured.
+    pyth_report_handle: JoinHandle<()>,
     /// Background task refreshing router fees from the on-chain FeeCalculator.
     router_fee_handle: JoinHandle<()>,
     /// Background task running the computation manager.
@@ -2181,6 +2211,7 @@ impl SolverParts {
         JoinHandle<()>,
         JoinHandle<()>,
         JoinHandle<()>,
+        JoinHandle<()>,
         broadcast::Sender<()>,
     ) {
         (
@@ -2191,6 +2222,7 @@ impl SolverParts {
             self.feed_handle,
             self.gas_price_handle,
             self.metrics_sampler_handle,
+            self.pyth_report_handle,
             self.router_fee_handle,
             self.computation_handle,
             self.computation_shutdown_tx,

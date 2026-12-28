@@ -23,7 +23,7 @@ use pyth_lazer_protocol::{
     PriceFeedId, PriceFeedProperty,
 };
 use thiserror::Error;
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use tycho_simulation::tycho_common::Bytes;
 
 /// Pyth's feed id of the ETH/USD price.
@@ -321,6 +321,37 @@ pub(crate) async fn run_pyth_report_feed(
         handle_response(response, feed_id, &latest);
     }
     Err(PythFeedError::Closed)
+}
+
+/// The environment variable that holds the Pyth Pro API key. Unset or empty, no report stream runs,
+/// and Fynd routes no swap through a pool whose policy needs a report.
+pub(crate) const ENV_PYTH_API_KEY: &str = "PYTH_PRO_API_KEY";
+
+/// The stream of ETH/USD reports, ready to run. Holds the API key, so it implements no `Debug`.
+pub(crate) struct PythReportFeed {
+    api_key: String,
+    latest: LatestPythReport,
+}
+
+impl PythReportFeed {
+    /// The stream that keeps `latest` current, when [`ENV_PYTH_API_KEY`] is set and not empty.
+    pub(crate) fn from_env(latest: LatestPythReport) -> Option<Self> {
+        let api_key = std::env::var(ENV_PYTH_API_KEY)
+            .ok()
+            .filter(|key| !key.is_empty())?;
+        Some(Self { api_key, latest })
+    }
+
+    /// Runs the stream until it stops, and logs why it stopped.
+    pub(crate) async fn run(self) {
+        if let Err(error) = run_pyth_report_feed(self.api_key, ETH_USD_FEED_ID, self.latest).await {
+            counter!("pyth_report_feed_failures_total").increment(1);
+            error!(
+                %error,
+                "Pyth report feed stopped; swaps through pools that need a report are not routed"
+            );
+        }
+    }
 }
 
 /// The subscription to `feed_id` on the bank's channel, with exactly the properties the bank
