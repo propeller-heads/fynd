@@ -199,6 +199,9 @@ lazy_static = { version = "1.5.0", default-features = false }
 uuid = { version = "1", features = ["v4", "serde"] }
 tokio-stream = "0.1.18"
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+# Pyth Pro (Lazer) price stream: several connections, reconnects and resubscribes, deduplication.
+pyth-lazer-client = "27.0.0"
+pyth-lazer-protocol = "0.48.0"
 async-channel = "2.5.0"
 async-trait = "0.1"
 chrono = "0.4"
