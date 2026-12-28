@@ -25,7 +25,7 @@ use crate::{
 const FEE_DENOMINATOR: u64 = 10_000_000_000;
 
 sol! {
-    /// Mirrors the `Grant` struct of Curve's `FyndPolicy`.
+    /// Mirrors the `Grant` struct of Curve's `FyndPolicy` version 1.
     struct Grant {
         address taker;
         uint8 coin_in;
@@ -36,6 +36,28 @@ sol! {
         uint32 deadline;
     }
 }
+
+/// The grant of a `FyndPolicy` that checks a granted swap against a Pyth report (version 2).
+mod reported {
+    alloy::sol! {
+        /// Mirrors the `Grant` struct of Curve's `FyndPolicy` version 2: version 1's, with the
+        /// observation time of the report Fynd quoted with, in microseconds.
+        struct Grant {
+            address taker;
+            uint8 coin_in;
+            uint256 min_amount_in;
+            uint256 max_amount_in;
+            uint256 fee;
+            uint64 nonce;
+            uint32 deadline;
+            uint64 report_time_us;
+        }
+    }
+}
+
+/// The version of a `FyndPolicy` whose grants carry a Pyth report, which is also its EIP-712
+/// domain version.
+const REPORTED_POLICY_VERSION: u64 = 2;
 
 /// Input the grant allows above the quoted input, in basis points.
 ///
@@ -66,7 +88,9 @@ pub(super) fn min_fee(policy: &CurvePolicy) -> Option<u64> {
 }
 
 /// Signs a grant for `swap` through a dual Curve pool under `policy`, and returns it packed as the
-/// swap's `user_data`.
+/// swap's `user_data`. A policy of version 2 checks the swap against a Pyth report: its grant
+/// signs the observation time of the report `swap` was quoted with, and `user_data` carries that
+/// time and the signed report after the grant, for the executor to deliver.
 ///
 /// `taker` is the account that calls the router; the executor accepts the grant when `taker` is
 /// the router's caller or `tx.origin`. The grant's input band is the swap's input scaled down by
@@ -74,11 +98,16 @@ pub(super) fn min_fee(policy: &CurvePolicy) -> Option<u64> {
 /// minimum fee down to the swap's committed amount. It expires `GRANT_DEADLINE_WINDOW_SECS` after
 /// signing.
 ///
+/// `user_data` is `taker(20) | min_amount_in(32) | max_amount_in(32) | fee(32) | nonce(8) |
+/// deadline(4) | signature(65)`, followed for a policy of version 2 by `report_time_us(8) |
+/// report`.
+///
 /// # Errors
-/// Errors if `swap` has no committed amount, the policy's `min_fee` is above `FEE_DENOMINATOR`, the
-/// policy has no address, the taker or policy is not a 20-byte address, the pool's `coins`
-/// attribute is missing, malformed or does not hold `swap`'s input token, an amount overflows
-/// `U256`, the nonce counter is exhausted, or signing fails.
+/// Errors if `swap` has no committed amount, the policy is of version 2 and `swap` has no report,
+/// the policy's `min_fee` is above `FEE_DENOMINATOR`, the policy has no address, the taker or
+/// policy is not a 20-byte address, the pool's `coins` attribute is missing, malformed or does not
+/// hold `swap`'s input token, an amount overflows `U256`, the nonce counter is exhausted, or
+/// signing fails.
 pub(super) fn sign_grant(
     signer: &ExclusiveSwapSigner,
     swap: &Swap,
@@ -109,11 +138,10 @@ pub(super) fn sign_grant(
         nonce: signer.next_nonce()?,
         deadline: deadline_after(GRANT_DEADLINE_WINDOW_SECS)?,
     };
-    let policy = policy
+    let policy_address = policy
         .address()
         .ok_or_else(|| SolveError::FailedEncoding("Curve pool has no policy".into()))?;
-    let digest = grant_digest(&grant, signer.chain_id(), to_address(policy, "policy")?);
-    let signature = signer.sign_hash(&digest)?;
+    let policy_address = to_address(policy_address, "policy")?;
 
     let mut user_data = Vec::with_capacity(20 + 32 * 3 + 8 + 4 + 65);
     user_data.extend_from_slice(grant.taker.as_slice());
@@ -122,8 +150,44 @@ pub(super) fn sign_grant(
     user_data.extend_from_slice(&grant.fee.to_be_bytes::<32>());
     user_data.extend_from_slice(&grant.nonce.to_be_bytes());
     user_data.extend_from_slice(&grant.deadline.to_be_bytes());
-    user_data.extend_from_slice(&signature.as_bytes());
+
+    if u64::try_from(policy.version()) != Ok(REPORTED_POLICY_VERSION) {
+        let digest = grant_digest(&grant, signer.chain_id(), policy_address);
+        user_data.extend_from_slice(&signer.sign_hash(&digest)?.as_bytes());
+        return Ok(Bytes::from(user_data));
+    }
+
+    let report = swap.price_report().ok_or_else(|| {
+        SolveError::FailedEncoding(format!(
+            "Curve leg through {} needs the Pyth report it was quoted with, and has none",
+            swap.component_id()
+        ))
+    })?;
+    let report_time_us = report.observation_us();
+    let digest = reported_grant_digest(
+        &with_report_time(grant, report_time_us),
+        signer.chain_id(),
+        policy_address,
+    );
+    user_data.extend_from_slice(&signer.sign_hash(&digest)?.as_bytes());
+    user_data.extend_from_slice(&report_time_us.to_be_bytes());
+    user_data.extend_from_slice(report.update());
     Ok(Bytes::from(user_data))
+}
+
+/// The grant of a policy of version 2 with `grant`'s terms, signing `report_time_us`.
+fn with_report_time(grant: Grant, report_time_us: u64) -> reported::Grant {
+    let Grant { taker, coin_in, min_amount_in, max_amount_in, fee, nonce, deadline } = grant;
+    reported::Grant {
+        taker,
+        coin_in,
+        min_amount_in,
+        max_amount_in,
+        fee,
+        nonce,
+        deadline,
+        report_time_us,
+    }
 }
 
 /// The highest fee that still pays out `committed`, given the output `gross` at `min_fee`. Never
@@ -167,11 +231,23 @@ fn find_coin_index(component: &ProtocolComponent, token: &Bytes) -> Result<u8, S
     })
 }
 
-/// The EIP-712 hash the policy recovers the controller from.
+/// The EIP-712 hash a policy of version 1 recovers the controller from.
 fn grant_digest(grant: &Grant, chain_id: u64, policy: Address) -> B256 {
     let domain = eip712_domain! {
         name: "FyndPolicy",
         version: "1",
+        chain_id: chain_id,
+        verifying_contract: policy,
+    };
+    grant.eip712_signing_hash(&domain)
+}
+
+/// The EIP-712 hash a policy of version 2 recovers the controller from. Its domain version is the
+/// policy version.
+fn reported_grant_digest(grant: &reported::Grant, chain_id: u64, policy: Address) -> B256 {
+    let domain = eip712_domain! {
+        name: "FyndPolicy",
+        version: "2",
         chain_id: chain_id,
         verifying_contract: policy,
     };
@@ -193,10 +269,13 @@ fn to_address(bytes: &Bytes, what: &str) -> Result<Address, SolveError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use alloy::{primitives::keccak256, signers::local::PrivateKeySigner};
     use rstest::rstest;
 
     use super::*;
+    use crate::feed::pyth_report::test_reports::eth_report;
 
     #[test]
     fn test_grant_eip712_type() {
@@ -364,6 +443,71 @@ mod tests {
                 .recover_address_from_prehash(&digest)
                 .expect("recover"),
             key.address()
+        );
+    }
+
+    #[test]
+    fn test_reported_grant_eip712_type() {
+        // FyndPolicy v2's GRANT_TYPEHASH.
+        assert_eq!(
+            reported::Grant::eip712_encode_type(),
+            "Grant(address taker,uint8 coin_in,uint256 min_amount_in,uint256 max_amount_in,\
+             uint256 fee,uint64 nonce,uint32 deadline,uint64 report_time_us)"
+        );
+    }
+
+    #[test]
+    fn test_sign_grant_with_report() {
+        let key: PrivateKeySigner = SIGNER_KEY.parse().expect("key");
+        let signer = ExclusiveSwapSigner::new(key.clone(), 1, 3, 120, Address::repeat_byte(0x77));
+        let report = eth_report(U256::from(2_000u64) * U256::from(10u64).pow(U256::from(18u64)));
+        let mut swap = grant_swap();
+        swap.set_price_report(Arc::clone(&report));
+        let policy = crate::exclusive_protocol::test_curve::report_policy();
+
+        let user_data =
+            sign_grant(&signer, &swap, &policy, &Bytes::from([0xaa; 20]), 0.01).expect("signed");
+
+        assert_eq!(user_data.len(), 193 + 8 + report.update().len());
+        assert_eq!(&user_data[193..201], &report.observation_us().to_be_bytes());
+        assert_eq!(&user_data[201..], report.update().as_ref());
+        let deadline = u32::from_be_bytes(
+            user_data[124..128]
+                .try_into()
+                .expect("4 bytes"),
+        );
+        let expected = reported::Grant {
+            taker: Address::repeat_byte(0xaa),
+            coin_in: 1,
+            min_amount_in: U256::from(990),
+            max_amount_in: U256::from(1_500),
+            fee: U256::from_be_slice(&user_data[84..116]),
+            nonce: 3 << 32,
+            deadline,
+            report_time_us: report.observation_us(),
+        };
+        let digest = reported_grant_digest(&expected, 1, Address::repeat_byte(0xfd));
+        let signature =
+            alloy::primitives::Signature::try_from(&user_data[128..193]).expect("signature");
+        assert_eq!(
+            signature
+                .recover_address_from_prehash(&digest)
+                .expect("recover"),
+            key.address()
+        );
+    }
+
+    #[test]
+    fn test_sign_grant_with_report_missing() {
+        let key: PrivateKeySigner = SIGNER_KEY.parse().expect("key");
+        let signer = ExclusiveSwapSigner::new(key, 1, 3, 120, Address::repeat_byte(0x77));
+        let policy = crate::exclusive_protocol::test_curve::report_policy();
+
+        let result = sign_grant(&signer, &grant_swap(), &policy, &Bytes::from([0xaa; 20]), 0.01);
+
+        assert!(
+            matches!(&result, Err(SolveError::FailedEncoding(message)) if message.contains("Pyth report")),
+            "got {result:?}"
         );
     }
 

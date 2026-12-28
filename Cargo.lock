@@ -3122,7 +3122,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4186,7 +4186,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "system-configuration",
  "tokio",
  "tower-service",
@@ -5012,7 +5012,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5934,7 +5934,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -5973,9 +5973,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6733,7 +6733,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6792,7 +6792,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7528,7 +7528,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8253,7 +8253,7 @@ dependencies = [
 [[package]]
 name = "tycho-client"
 version = "0.577.0"
-source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#0620cfc790873ff0f304bd8e729d6349150edb2f"
 dependencies = [
  "async-trait",
  "backoff",
@@ -8283,7 +8283,7 @@ dependencies = [
 [[package]]
 name = "tycho-common"
 version = "0.577.0"
-source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#0620cfc790873ff0f304bd8e729d6349150edb2f"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -8311,7 +8311,7 @@ dependencies = [
 [[package]]
 name = "tycho-ethereum"
 version = "0.577.0"
-source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#0620cfc790873ff0f304bd8e729d6349150edb2f"
 dependencies = [
  "alloy",
  "async-trait",
@@ -8332,7 +8332,7 @@ dependencies = [
 [[package]]
 name = "tycho-execution"
 version = "0.577.0"
-source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#0620cfc790873ff0f304bd8e729d6349150edb2f"
 dependencies = [
  "alloy",
  "chrono",
@@ -8355,7 +8355,7 @@ dependencies = [
 [[package]]
 name = "tycho-simulation"
 version = "0.577.0"
-source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#d4470a3ee6810c1ff668db0de5fc5d3fd15e42eb"
+source = "git+https://github.com/propeller-heads/tycho?branch=curve-fyndamm-2%2Fkt%2FENG-6524-sim-fees-on-0.577#0620cfc790873ff0f304bd8e729d6349150edb2f"
 dependencies = [
  "alloy",
  "alloy-chains",
@@ -8904,7 +8904,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

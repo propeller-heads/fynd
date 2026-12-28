@@ -341,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn test_report_policy_view_gas() {
+        // The commitment covers the gas the route quotes, so the exclusive view of a pool whose
+        // policy checks a report must quote the delivery of the report with the grant: 39,874
+        // and 50,000 gas.
+        let state = usdc_weth_state(report_policy());
+        let view = state
+            .exclusive_view()
+            .expect("exclusive view");
+        let gas = |state: &CurveState| {
+            state
+                .get_amount_out(BigUint::from(10_000_000_000u64), &usdc(), &weth())
+                .expect("amount out")
+                .gas
+        };
+
+        assert_eq!(gas(&view) - gas(&state), BigUint::from(89_874u32));
+    }
+
+    #[test]
     fn test_settle_policy_v1() {
         let swap = usdc_weth_swap(grant_policy(CONTROLLER, false));
 
