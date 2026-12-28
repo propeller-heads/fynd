@@ -1085,4 +1085,104 @@ mod tests {
 
         assert!(replacement.is_none());
     }
+
+    mod curve_v2 {
+        use std::sync::Arc;
+
+        use alloy::primitives::U256;
+        use tokio::sync::RwLock;
+
+        use super::*;
+        use crate::{
+            algorithm::test_utils::order,
+            exclusive_protocol::test_curve::{
+                grantor, report_policy, usdc, usdc_weth_state, weth, USDC_WETH_PRICE,
+            },
+            feed::{
+                market_data::MarketState,
+                pyth_report::{test_reports::latest_eth_report, LatestPythReport},
+            },
+            post_process::test_utils::replaced_ids,
+            types::OrderSide,
+        };
+
+        /// The order: 10,000 USDC for WETH.
+        const AMOUNT_IN: u64 = 10_000_000_000;
+
+        /// A market with the USDC/WETH pool whose policy checks a Pyth report, priced with a
+        /// grant for [`grantor`], and `pyth_report`; and the order's route through a public pool
+        /// that pays 99% of what the pool pays with a grant.
+        async fn setup(pyth_report: LatestPythReport) -> (MarketData, RouteResult) {
+            let market = MarketData::new(Arc::new(RwLock::new(
+                MarketState::new()
+                    .with_grantor(Some(grantor()))
+                    .with_pyth_report(pyth_report),
+            )));
+            let curve = usdc_weth_state(report_policy());
+            let granted_out = curve
+                .exclusive_view()
+                .expect("exclusive view")
+                .get_amount_out(BigUint::from(AMOUNT_IN), &usdc(), &weth())
+                .expect("amount out")
+                .amount;
+            let (usdc, weth) = (usdc(), weth());
+            insert_component(
+                &market,
+                component_with_protocol("curve_v2", "vm:curve", &[usdc.clone(), weth.clone()]),
+                &[&usdc, &weth],
+                curve,
+            )
+            .await;
+            let public_out =
+                u64::try_from(granted_out * 99u32 / 100u32).expect("amount out fits in u64");
+            // `MockProtocolSim` pays `amount_in * spot * 10^(18 - 6)`.
+            let spot = public_out as f64 / AMOUNT_IN as f64 / 1e12;
+            let public = swap_through_pool(
+                component_with_protocol("public", "uniswap_v2", &[usdc.clone(), weth.clone()]),
+                (&usdc, &weth),
+                (AMOUNT_IN, public_out),
+                0.0,
+                MockProtocolSim::new(spot),
+            );
+            (market, result(vec![public], &[&usdc, &weth]))
+        }
+
+        async fn replace(pyth_report: LatestPythReport) -> Option<RouteResult> {
+            let (market, route) = setup(pyth_report).await;
+            let replacer = replacer(&market).await;
+            let order = order(&usdc(), &weth(), u128::from(AMOUNT_IN), OrderSide::Sell);
+            run_granted(&replacer, &market, &order, route).await
+        }
+
+        #[tokio::test]
+        async fn test_exclusive_reported_leg() {
+            let replaced_route =
+                replaced(replace(latest_eth_report(U256::from(USDC_WETH_PRICE))).await);
+
+            let curve_leg = replaced_route
+                .route()
+                .swaps()
+                .iter()
+                .find(|swap| swap.component_id() == "curve_v2")
+                .expect("a leg through the pool");
+            assert!(curve_leg.price_report().is_some());
+            assert!(replaced_route.commitment().is_some());
+        }
+
+        #[rstest]
+        // WETH is worth 5% more at the report than at the pool's price: the leg pays about 95.5%
+        // of its output, below the public pool's 99%.
+        #[case::toxic(latest_eth_report(U256::from(USDC_WETH_PRICE / 100 * 105)))]
+        #[case::without_report(LatestPythReport::default())]
+        #[tokio::test]
+        async fn test_exclusive_reported_leg_refused(#[case] pyth_report: LatestPythReport) {
+            let replacement = replace(pyth_report).await;
+
+            assert!(
+                !replaced_ids(&replacement).contains(&"curve_v2"),
+                "replaced with {:?}",
+                replaced_ids(&replacement)
+            );
+        }
+    }
 }

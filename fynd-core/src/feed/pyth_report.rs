@@ -429,7 +429,7 @@ pub(crate) mod test_reports {
     use alloy::primitives::U256;
     use tycho_simulation::tycho_common::Bytes;
 
-    use super::{PythReport, BANK_CHANNEL_ID, ETH_USD_FEED_ID};
+    use super::{LatestPythReport, PythReport, BANK_CHANNEL_ID, ETH_USD_FEED_ID};
 
     /// A BTC/USD (feed 1) and ETH/USD (feed 2) update on channel 4, signed by Pyth and recorded in
     /// `curvefi/pyth-report-bank` (`tests/fixtures/btc_eth_usd.json`). Pyth's own parse: BTC
@@ -444,6 +444,16 @@ pub(crate) mod test_reports {
         let report =
             PythReport::from_evm_update(update, ETH_USD_FEED_ID, BANK_CHANNEL_ID).expect("report");
         Arc::new(PythReport { price, ..report })
+    }
+
+    /// A [`LatestPythReport`] holding the recorded ETH/USD report at `price`, observed now, so a
+    /// quote takes it as fresh.
+    pub(crate) fn latest_eth_report(price: U256) -> LatestPythReport {
+        let observation_us =
+            u64::try_from(chrono::Utc::now().timestamp_micros()).expect("time after 1970");
+        let latest = LatestPythReport::default();
+        latest.offer(PythReport { observation_us, ..(*eth_report(price)).clone() });
+        latest
     }
 }
 
