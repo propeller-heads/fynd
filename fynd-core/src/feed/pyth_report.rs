@@ -410,8 +410,8 @@ fn handle_response(response: AnyResponse, feed_id: u32, latest: &LatestPythRepor
         Ok(report) => {
             let observation_us = report.observation_us;
             if latest.offer(report) {
-                let lag_ms = chrono::Utc::now().timestamp_micros() - observation_us as i64;
-                gauge!("pyth_report_lag_ms").set(lag_ms as f64 / 1000.0);
+                let lag_us = chrono::Utc::now().timestamp_micros() - observation_us as i64;
+                gauge!("pyth_report_lag_ms").set(lag_us as f64 / 1000.0);
             }
         }
         Err(error) => {
