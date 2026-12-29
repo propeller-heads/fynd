@@ -40,6 +40,8 @@ typetag.workspace = true
 tycho-execution.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
+pyth-lazer-client.workspace = true
+pyth-lazer-protocol.workspace = true
 alloy = { workspace = true, features = [
     "sol-types",
     "signer-local",

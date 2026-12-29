@@ -8,9 +8,10 @@ use tycho_simulation::tycho_common::models::protocol::ProtocolComponent;
 
 use crate::{
     algorithm::paths::read_market,
+    exclusive_protocol::SettleContext,
     exclusive_route::{
-        exclusive_route_shape, matched_commitment, routes_through_exclusive, ExclusiveRouteShape,
-        RouteOutput, USER_IMPROVEMENT_SHARE_BPS,
+        exclusive_route_shape, matched_commitment, routes_through_exclusive, settle_commitment,
+        ExclusiveRouteShape, RouteOutput, USER_IMPROVEMENT_SHARE_BPS,
     },
     feed::{
         events::{EventError, MarketEvent, MarketEventHandler},
@@ -89,6 +90,13 @@ impl RoutePostProcessor for ExclusiveSwapReplacer {
         {
             return None;
         }
+        let settle_context = SettleContext::current(
+            request
+                .market()
+                .read()
+                .await
+                .pyth_report(),
+        );
         let market = request.market().with_exclusive_views();
         let liquidity = match read_market(&market, request.label().cloned()).await {
             Ok(view) => ReplacementLiquidity::from_market_for_route(
@@ -102,8 +110,13 @@ impl RoutePostProcessor for ExclusiveSwapReplacer {
                 return None;
             }
         };
-        ReplacementSolver::new(liquidity, request, route, ExclusiveReplacementFinder)
-            .and_then(ReplacementSolver::apply_best_replacements)
+        ReplacementSolver::new(
+            liquidity,
+            request,
+            route,
+            ExclusiveReplacementFinder { settle_context },
+        )
+        .and_then(ReplacementSolver::apply_best_replacements)
     }
 }
 
@@ -114,7 +127,10 @@ fn is_exclusive_member(view: &MarketDataView<'_>, component: &ProtocolComponent)
 
 /// Replaces a target with one exclusive leg, or splits a target, one swap or a segment, between its
 /// swaps and the exclusive leg's pool.
-struct ExclusiveReplacementFinder;
+struct ExclusiveReplacementFinder {
+    /// What the exclusive legs are settled with: the Pyth report the order is quoted with.
+    settle_context: SettleContext,
+}
 
 /// An exclusive leg fills partially, so it takes the default rule of
 /// [`ReplacementFinder::can_replace_target`]: a target at any index of the route, also in a route
@@ -130,13 +146,14 @@ impl ReplacementFinder for ExclusiveReplacementFinder {
     ) -> Option<CandidateRoute> {
         let full_replacement =
             replace_with_swap(swap, target, route_swaps, evaluator, min_net_amount_out)
-                .and_then(|route| ExclusiveReplacementFinder.commit(route, evaluator));
+                .and_then(|route| self.commit(route, evaluator));
         let min_split_net_amount_out = full_replacement
             .as_ref()
             .map_or(min_net_amount_out, CandidateRoute::net_amount_out);
         let split_replacement =
             SplitSearcher::new(swap, target, route_swaps, evaluator, min_split_net_amount_out)
-                .and_then(SplitSearcher::find_best_split_route);
+                .and_then(SplitSearcher::find_best_split_route)
+                .and_then(|route| self.commit(route, evaluator));
         split_replacement.or(full_replacement)
     }
 
@@ -154,9 +171,10 @@ impl ReplacementFinder for ExclusiveReplacementFinder {
 const MIN_EXCLUSIVE_ROUNDS: usize = 2;
 
 impl ExclusiveReplacementFinder {
-    /// Commits `candidate` to the amount that matches the original route. `None` when the route
-    /// has no valid exclusive leg, or the commitment rule rejects it: the candidate is below the
-    /// original route net of gas or in amount out.
+    /// Commits `candidate` to the amount that matches the original route, after its exclusive legs
+    /// are priced as they settle on chain (see `settle_commitment`). `None` when the route has no
+    /// valid exclusive leg, the commitment rule rejects it (the candidate is below the original
+    /// route net of gas or in amount out), or the settlement drops it.
     fn commit(
         &self,
         candidate: CandidateRoute,
@@ -175,18 +193,29 @@ impl ExclusiveReplacementFinder {
             .net_amount_out()
             .to_biguint()
             .unwrap_or_default();
-        let committed_amount_out = matched_commitment(
-            RouteOutput {
-                amount_out: evaluator.original_amount_out(),
-                amount_out_net_gas: &original_net_amount_out,
-            },
-            RouteOutput {
-                amount_out: candidate.amount_out(),
-                amount_out_net_gas: &candidate_net_amount_out,
-            },
-            *USER_IMPROVEMENT_SHARE_BPS,
+        let original = RouteOutput {
+            amount_out: evaluator.original_amount_out(),
+            amount_out_net_gas: &original_net_amount_out,
+        };
+        let candidate_output = RouteOutput {
+            amount_out: candidate.amount_out(),
+            amount_out_net_gas: &candidate_net_amount_out,
+        };
+        let committed_amount_out =
+            matched_commitment(original, candidate_output, *USER_IMPROVEMENT_SHARE_BPS)?;
+        let settlement = settle_commitment(
+            candidate.swaps(),
+            evaluator.output_token(),
+            candidate_output,
+            Some(original),
+            committed_amount_out,
+            &self.settle_context,
         )?;
-        Some(candidate.with_commitment(committed_amount_out))
+        Some(
+            candidate
+                .with_price_reports(&settlement.price_reports)
+                .with_commitment(settlement.committed_amount_out),
+        )
     }
 }
 
@@ -316,8 +345,7 @@ impl<'a> SplitSearcher<'a> {
                 upper_net = self.simulate_split(upper_fraction);
             }
         }
-        let candidate = self.best.take()?;
-        ExclusiveReplacementFinder.commit(candidate, self.evaluator)
+        self.best.take()
     }
 
     /// Simulates the split at `exclusive_fraction` and records it if it is the best so far.
@@ -1056,5 +1084,106 @@ mod tests {
             .await;
 
         assert!(replacement.is_none());
+    }
+
+    mod curve_v2 {
+        use std::sync::Arc;
+
+        use alloy::primitives::U256;
+        use tokio::sync::RwLock;
+
+        use super::*;
+        use crate::{
+            algorithm::test_utils::order,
+            exclusive_protocol::test_curve::{
+                curve_component, grantor, report_policy, usdc, usdc_weth_state, weth,
+                USDC_WETH_PRICE,
+            },
+            feed::{
+                market_data::MarketState,
+                pyth_report::{test_reports::latest_eth_report, LatestPythReport},
+            },
+            post_process::test_utils::replaced_ids,
+            types::OrderSide,
+        };
+
+        /// The order: 10,000 USDC for WETH.
+        const AMOUNT_IN: u64 = 10_000_000_000;
+
+        /// A market with the USDC/WETH pool whose policy checks a Pyth report, priced with a
+        /// grant for [`grantor`], and `pyth_report`; and the order's route through a public pool
+        /// that pays 99% of what the pool pays with a grant.
+        async fn setup(pyth_report: LatestPythReport) -> (MarketData, RouteResult) {
+            let market = MarketData::new(Arc::new(RwLock::new(
+                MarketState::new()
+                    .with_grantor(Some(grantor()))
+                    .with_pyth_report(pyth_report),
+            )));
+            let curve = usdc_weth_state(report_policy());
+            let granted_out = curve
+                .exclusive_view()
+                .expect("exclusive view")
+                .get_amount_out(BigUint::from(AMOUNT_IN), &usdc(), &weth())
+                .expect("amount out")
+                .amount;
+            let (usdc, weth) = (usdc(), weth());
+            insert_component(
+                &market,
+                curve_component("curve_v2", &[usdc.clone(), weth.clone()]),
+                &[&usdc, &weth],
+                curve,
+            )
+            .await;
+            let public_out =
+                u64::try_from(granted_out * 99u32 / 100u32).expect("amount out fits in u64");
+            // `MockProtocolSim` pays `amount_in * spot * 10^(18 - 6)`.
+            let spot = public_out as f64 / AMOUNT_IN as f64 / 1e12;
+            let public = swap_through_pool(
+                component_with_protocol("public", "uniswap_v2", &[usdc.clone(), weth.clone()]),
+                (&usdc, &weth),
+                (AMOUNT_IN, public_out),
+                0.0,
+                MockProtocolSim::new(spot),
+            );
+            (market, result(vec![public], &[&usdc, &weth]))
+        }
+
+        async fn replace(pyth_report: LatestPythReport) -> Option<RouteResult> {
+            let (market, route) = setup(pyth_report).await;
+            let replacer = replacer(&market).await;
+            let order = order(&usdc(), &weth(), u128::from(AMOUNT_IN), OrderSide::Sell);
+            run_granted(&replacer, &market, &order, route).await
+        }
+
+        #[tokio::test]
+        async fn test_exclusive_reported_leg() {
+            let replaced_route =
+                replaced(replace(latest_eth_report(U256::from(USDC_WETH_PRICE))).await);
+
+            let curve_leg = replaced_route
+                .route()
+                .swaps()
+                .iter()
+                .find(|swap| swap.component_id() == "curve_v2")
+                .expect("a leg through the pool");
+            assert!(curve_leg.price_report().is_some());
+            assert!(replaced_route.commitment().is_some());
+        }
+
+        #[rstest]
+        // WETH is worth 5% more at the report than at the pool's price: the leg pays about 95.5%
+        // of its output, below the public pool's 99%.
+        #[case::toxic(latest_eth_report(U256::from(USDC_WETH_PRICE / 100 * 105)))]
+        #[case::without_report(LatestPythReport::default())]
+        #[tokio::test]
+        async fn test_exclusive_reported_leg_refused(#[case] pyth_report: LatestPythReport) {
+            let replacement = replace(pyth_report).await;
+
+            assert!(
+                !replaced_ids(&replacement).contains(&"curve_v2"),
+                "replaced with {:?}",
+                replaced_ids(&replacement)
+            );
+        }
     }
 }

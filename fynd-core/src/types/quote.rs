@@ -39,7 +39,7 @@ use crate::{
         hooks::{CalldataHook, SolutionHook},
         router_fees::LEGACY_BPS_DENOMINATOR,
     },
-    feed::market_data::StateLabel,
+    feed::{market_data::StateLabel, pyth_report::PythReport},
     price_guard::config::PriceGuardConfig,
     simulation::pamm_overrides::{SimulationOverrides, SwapOverrides},
     worker_pool_router::ExclusiveAccess,
@@ -2518,6 +2518,12 @@ pub struct Swap {
     /// — consumed by the encoder; `#[serde(skip)]` so it never enters the wire format.
     #[serde(skip)]
     fallback: Option<FallbackLeg>,
+    /// The signed price report this exclusive leg was quoted with, for a protocol that checks the
+    /// leg against one on chain (a Curve pool whose policy checks a Pyth report). The encoder
+    /// signs its observation time into the grant and puts it into the calldata. `None` for every
+    /// other swap. In-process only: `#[serde(skip)]` keeps it out of the wire format.
+    #[serde(skip)]
+    price_report: Option<Arc<PythReport>>,
 }
 
 /// The leg a pAMM swap becomes when the maker's quote fails on chain: the fallback pool, its state
@@ -2595,6 +2601,7 @@ impl Swap {
             split: 0.0,
             committed_amount_out: None,
             fallback: None,
+            price_report: None,
         }
     }
     /// Sets the split fraction for this swap (e.g. 0.5 means 50% of a split route).
@@ -2622,6 +2629,18 @@ impl Swap {
     /// layer can build the leg's exclusive-swap payload. See [`Swap::committed_amount_out`].
     pub(crate) fn set_committed_amount_out(&mut self, committed_amount_out: BigUint) {
         self.committed_amount_out = Some(committed_amount_out);
+    }
+
+    /// Sets the signed price report this exclusive leg was quoted with. See
+    /// [`Swap::price_report`].
+    pub(crate) fn set_price_report(&mut self, report: Arc<PythReport>) {
+        self.price_report = Some(report);
+    }
+
+    /// The signed price report this exclusive leg was quoted with, when its protocol checks the
+    /// leg against one on chain.
+    pub(crate) fn price_report(&self) -> Option<&Arc<PythReport>> {
+        self.price_report.as_ref()
     }
 
     /// Returns the component ID (liquidity pool) of the swap.

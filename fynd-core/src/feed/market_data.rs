@@ -31,7 +31,10 @@ use tycho_simulation::{
 
 use crate::{
     exclusive_protocol::{build_exclusive_view, Grantor},
-    feed::{component_filter::protocol_matches, exclusivity::is_exclusive},
+    feed::{
+        component_filter::protocol_matches, exclusivity::is_exclusive,
+        pyth_report::LatestPythReport,
+    },
     types::{
         swap_directions, BlockInfo, ComponentId, ComponentTopology, ResolvedRouteConstraints,
         RouteConstraints, SwapDirection,
@@ -440,6 +443,11 @@ impl<'a> MarketDataView<'a> {
             .or_else(|| self.guard.gas_price())
     }
 
+    /// The newest signed Pyth report, for Curve pools whose policy checks a swap against one.
+    pub(crate) fn pyth_report(&self) -> &LatestPythReport {
+        self.guard.pyth_report()
+    }
+
     /// Returns the block info for the last base-state update.
     pub fn last_updated(&self) -> Option<&BlockInfo> {
         self.guard.last_updated()
@@ -501,6 +509,9 @@ pub struct MarketState {
     /// Fynd's controller address and router. A state gets an exclusive view only when they can
     /// sign for its pool; with none, no state gets one.
     grantor: Option<Grantor>,
+    /// The newest signed Pyth report, shared with the stream that keeps it. Empty while no stream
+    /// runs.
+    pyth_report: LatestPythReport,
     /// All tokens indexed by their address. Shared for the same reason as `components`.
     tokens: FxHashMap<Address, Arc<Token>>,
     /// Current gas price. None if not fetched yet.
@@ -573,6 +584,7 @@ impl MarketState {
             components: FxHashMap::default(),
             simulation_states: FxHashMap::default(),
             grantor: None,
+            pyth_report: LatestPythReport::default(),
             tokens: FxHashMap::default(),
             gas_price: None,
             protocol_sync_status: FxHashMap::default(),
@@ -590,6 +602,18 @@ impl MarketState {
     pub(crate) fn with_grantor(mut self, grantor: Option<Grantor>) -> Self {
         self.grantor = grantor;
         self
+    }
+
+    /// Shares `pyth_report`, which a Pyth report stream keeps current, with the quotes.
+    #[must_use]
+    pub(crate) fn with_pyth_report(mut self, pyth_report: LatestPythReport) -> Self {
+        self.pyth_report = pyth_report;
+        self
+    }
+
+    /// The newest signed Pyth report, for Curve pools whose policy checks a swap against one.
+    pub(crate) fn pyth_report(&self) -> &LatestPythReport {
+        &self.pyth_report
     }
 
     /// Returns the label identifying the block or overlay this state was produced from.
@@ -990,6 +1014,7 @@ impl MarketState {
             components,
             simulation_states,
             grantor: None,
+            pyth_report: self.pyth_report.clone(),
             tokens,
             gas_price: self.gas_price.clone(),
             protocol_sync_status: FxHashMap::default(), // Not needed for simulation

@@ -522,6 +522,7 @@ impl FyndRPCBuilder {
             feed_handle,
             gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             router_fee_handle,
             computation_handle,
             computation_shutdown_tx,
@@ -587,6 +588,7 @@ impl FyndRPCBuilder {
             feed_handle,
             gas_price_worker_handle: gas_price_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             router_fee_worker_handle: router_fee_handle,
             computation_manager_handle: computation_handle,
             computation_shutdown_tx,
@@ -604,6 +606,8 @@ pub struct FyndRPC {
     feed_handle: JoinHandle<()>,
     gas_price_worker_handle: JoinHandle<()>,
     metrics_sampler_handle: JoinHandle<()>,
+    /// The task streaming signed Pyth reports. Ends at once when no stream is configured.
+    pyth_report_handle: JoinHandle<()>,
     router_fee_worker_handle: JoinHandle<()>,
     computation_manager_handle: JoinHandle<()>,
     computation_shutdown_tx: tokio::sync::broadcast::Sender<()>,
@@ -626,6 +630,7 @@ impl FyndRPC {
             mut feed_handle,
             mut gas_price_worker_handle,
             metrics_sampler_handle,
+            pyth_report_handle,
             router_fee_worker_handle,
             mut computation_manager_handle,
             computation_shutdown_tx,
@@ -687,6 +692,7 @@ impl FyndRPC {
         }
 
         metrics_sampler_handle.abort();
+        pyth_report_handle.abort();
         router_fee_worker_handle.abort();
         // The senders die with the Actix app instances the stopped server dropped, so the task
         // sees a closed queue and posts its last batch. Waiting for that, rather than aborting,

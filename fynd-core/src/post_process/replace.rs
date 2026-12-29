@@ -4,7 +4,7 @@
 //! may use. It tries each swap in place of a target of the route and keeps the replacement that
 //! raises the net amount out most.
 
-use std::{collections::BTreeSet, time::Instant};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use num_bigint::{BigInt, BigUint};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,9 +12,11 @@ use tracing::{debug, trace, warn};
 use tycho_simulation::tycho_common::models::{protocol::ProtocolComponent, token::Token, Address};
 
 use crate::{
+    exclusive_route::attach_price_reports,
     feed::{
         events::MarketEvent,
         market_data::{MarketData, MarketDataView},
+        pyth_report::PythReport,
     },
     post_process::PostProcessRequest,
     replay::{simulate_swaps, ReplayError, SimulatedRoute, SimulationEnds},
@@ -296,6 +298,12 @@ impl CandidateRoute {
 
     pub(super) fn net_amount_out(&self) -> &BigInt {
         &self.net_amount_out
+    }
+
+    /// The candidate with each report of `price_reports` attached to the swap at its position.
+    pub(super) fn with_price_reports(mut self, price_reports: &[(usize, Arc<PythReport>)]) -> Self {
+        attach_price_reports(&mut self.swaps, price_reports);
+        self
     }
 
     /// The candidate committed to pay `committed_amount_out`.

@@ -56,13 +56,14 @@ use crate::{
     bps,
     derived::{types::mul_div_ceil, SharedDerivedDataRef, TokenGasPrices},
     encoding::encoder::Encoder,
+    exclusive_protocol::SettleContext,
     exclusive_route::{
-        exclusive_leg_captures, exclusive_legs, exclusive_route_shape, is_exclusive_leg,
-        matched_commitment, pin_commitment, record_gas_token_amount, routes_through_exclusive,
-        to_gas_token_wei, ExclusiveRouteShape, RouteOutput, USER_IMPROVEMENT_SHARE_BPS,
-        WEI_PER_GAS_TOKEN,
+        attach_price_reports, exclusive_leg_captures, exclusive_legs, exclusive_route_shape,
+        is_exclusive_leg, matched_commitment, pin_commitment, record_gas_token_amount,
+        routes_through_exclusive, settle_commitment, to_gas_token_wei, ExclusiveRouteShape,
+        RouteOutput, Settlement, USER_IMPROVEMENT_SHARE_BPS, WEI_PER_GAS_TOKEN,
     },
-    feed::protocol_registry::is_rfq_protocol,
+    feed::{protocol_registry::is_rfq_protocol, pyth_report::LatestPythReport},
     price_guard::guard::PriceGuard,
     simulation::{
         pamm_overrides,
@@ -243,6 +244,9 @@ pub struct WorkerPoolRouter {
     simulator: Option<QuoteSimulator>,
     /// Token gas prices that restate output-token amounts in the gas token for metrics.
     derived_data: Option<SharedDerivedDataRef>,
+    /// The newest signed Pyth report, which exclusive legs through a Curve pool whose policy
+    /// checks one are quoted with. Empty when no report stream runs.
+    pyth_report: LatestPythReport,
 }
 
 /// Ranked, unencoded candidates for every order of a request — the output of
@@ -517,6 +521,7 @@ impl WorkerPoolRouter {
             price_guard: None,
             simulator: None,
             derived_data: None,
+            pyth_report: LatestPythReport::default(),
         }
     }
 
@@ -538,6 +543,14 @@ impl WorkerPoolRouter {
     /// Makes the derived token gas prices available for this router's gas-token metrics.
     pub fn with_derived_data(mut self, derived_data: SharedDerivedDataRef) -> Self {
         self.derived_data = Some(derived_data);
+        self
+    }
+
+    /// Quotes exclusive legs that need a signed Pyth report with the newest report of
+    /// `pyth_report`, which a report stream keeps current.
+    #[must_use]
+    pub(crate) fn with_pyth_report(mut self, pyth_report: LatestPythReport) -> Self {
+        self.pyth_report = pyth_report;
         self
     }
 
@@ -697,6 +710,7 @@ impl WorkerPoolRouter {
         // fallbacks are preserved. If no public quote avoids exclusive swaps, the exclusive
         // candidate uses a default fee.
         let token_prices = self.snapshot_token_prices().await;
+        let settle_context = SettleContext::current(&self.pyth_report);
         let ranked_quotes: Vec<Vec<OrderQuote>> = order_responses
             .iter()
             .zip(&allocations)
@@ -713,6 +727,7 @@ impl WorkerPoolRouter {
                         public_ranked,
                         *USER_IMPROVEMENT_SHARE_BPS,
                         token_prices.as_deref(),
+                        &settle_context,
                     )
                 } else {
                     self.rank_quotes(responses, request.options())
@@ -1190,6 +1205,26 @@ impl WorkerPoolRouter {
     }
 }
 
+/// Prices the exclusive legs of `exclusive_candidate`, committed to `committed_amount_out`, as they
+/// settle on chain. See [`settle_commitment`]. `None` when the candidate has no route, or when the
+/// settlement drops it.
+fn settle_candidate(
+    exclusive_candidate: &OrderQuote,
+    public_reference: Option<&OrderQuote>,
+    committed_amount_out: BigUint,
+    settle_context: &SettleContext,
+) -> Option<Settlement> {
+    let route = exclusive_candidate.route()?;
+    settle_commitment(
+        route.swaps(),
+        &route.output_token()?,
+        RouteOutput::from_quote(exclusive_candidate),
+        public_reference.map(RouteOutput::from_quote),
+        committed_amount_out,
+        settle_context,
+    )
+}
+
 /// Builds the final ranked quote list for one order by deciding whether an exclusive-access
 /// route should execute instead of the best public route.
 ///
@@ -1268,6 +1303,7 @@ fn combine_with_surplus(
     public_ranked: Vec<OrderQuote>,
     user_share_bps: u32,
     token_prices: Option<&TokenGasPrices>,
+    settle_context: &SettleContext,
 ) -> Vec<OrderQuote> {
     let public_pools = route_pools(find_public_reference(&public_ranked));
     if responses
@@ -1300,6 +1336,15 @@ fn combine_with_surplus(
     let Some(committed_amount_out) = commitment else {
         return public_ranked;
     };
+    let Some(settlement) = settle_candidate(
+        exclusive_candidate,
+        public_reference,
+        committed_amount_out,
+        settle_context,
+    ) else {
+        return public_ranked;
+    };
+    let Settlement { committed_amount_out, price_reports } = settlement;
 
     // Only meaningful against a public reference: the user's improvement over what a plain
     // public quote would have paid. The no-public-route fallback (default_fee_commitment) has
@@ -1314,7 +1359,10 @@ fn combine_with_surplus(
         );
     }
 
-    let pinned = pin_commitment(exclusive_candidate, committed_amount_out, token_prices);
+    let mut pinned = pin_commitment(exclusive_candidate, committed_amount_out, token_prices);
+    if let Some(route) = pinned.route_mut() {
+        attach_price_reports(route.swaps_mut(), &price_reports);
+    }
     let position = public_ranked
         .iter()
         .position(|q| q.amount_out_net_gas() <= pinned.amount_out_net_gas())
@@ -3230,6 +3278,7 @@ mod tests {
             vec![public_ranked],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         // The head is what the caller receives, so it is what attribution must credit. The public
@@ -3819,6 +3868,7 @@ mod tests {
             public_ranked,
             user_share_bps,
             None,
+            &SettleContext::default(),
         );
 
         let expected_surplus = expected_surplus.map(BigUint::from);
@@ -3881,6 +3931,7 @@ mod tests {
             public_ranked,
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         let amounts: Vec<BigUint> = combined
@@ -3930,6 +3981,7 @@ mod tests {
             public_ranked,
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(combined.len(), 1);
@@ -3967,6 +4019,7 @@ mod tests {
             vec![public],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(expected_head));
@@ -3994,6 +4047,7 @@ mod tests {
             vec![replaced, public],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(combined.len(), 1);
@@ -4072,6 +4126,7 @@ mod tests {
             vec![public],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(910u64));
@@ -4128,6 +4183,7 @@ mod tests {
             vec![no_route_quote()],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(combined.len(), 2);
@@ -4169,6 +4225,7 @@ mod tests {
             vec![no_route_quote()],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(1_099_750u64));
@@ -4228,6 +4285,7 @@ mod tests {
             vec![no_route_quote()],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(expected_amount_out));
@@ -4254,6 +4312,7 @@ mod tests {
             vec![no_route_quote()],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(combined.len(), 1);
@@ -4273,6 +4332,7 @@ mod tests {
             public_ranked,
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         let surplus_quote = &combined[0];
@@ -4322,6 +4382,7 @@ mod tests {
             public_ranked,
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         let route = combined[0]
@@ -4368,6 +4429,7 @@ mod tests {
             public_ranked,
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(1010u64));
@@ -4480,6 +4542,7 @@ mod tests {
             public_ranked,
             0,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(public_amount_out));
@@ -4604,11 +4667,146 @@ mod tests {
             vec![no_route_quote()],
             1_000,
             None,
+            &SettleContext::default(),
         );
 
         assert_eq!(*combined[0].amount_out(), BigUint::from(899_550u64));
         assert_eq!(combined[0].surplus_amount(), Some(&BigUint::from(450u64)));
         assert_eq!(exclusive_leg_commitment(&combined[0]), Some(BigUint::from(999_500u64)));
+    }
+
+    mod curve_v2 {
+        use alloy::primitives::U256;
+
+        use super::*;
+        use crate::{
+            exclusive_protocol::test_curve::{
+                report_policy, usdc, usdc_weth_swap, weth, USDC_WETH_PRICE,
+            },
+            feed::pyth_report::test_reports::eth_report,
+        };
+
+        /// The gas price of the quotes: 10 gwei, in WETH wei, the route's output token.
+        const GAS_PRICE: u64 = 10_000_000_000;
+
+        /// A quote of 10,000 USDC for WETH, with the swap and its gas, `amount_out` and the
+        /// amount out net of that gas.
+        fn quote(swap: Swap, amount_out: BigUint, gas: u64) -> OrderQuote {
+            let gas_cost = BigUint::from(gas) * GAS_PRICE;
+            let tokens = FxHashMap::from_iter([(usdc().address, usdc()), (weth().address, weth())]);
+            OrderQuote::new(
+                "test-order".to_string(),
+                QuoteStatus::Success,
+                swap.amount_in().clone(),
+                amount_out.clone(),
+                BigUint::from(gas),
+                amount_out - gas_cost,
+                BlockInfo::new(1, "0x123".to_string(), 1000),
+                "test".to_string(),
+                Bytes::from(make_address(0xAA).as_ref()),
+                Bytes::from(make_address(0xAA).as_ref()),
+                "1".to_string(),
+            )
+            .with_route(Route::new(vec![swap], tokens).expect("non-empty route"))
+        }
+
+        /// A quote through the exclusive view of a pool whose policy checks a Pyth report, at the
+        /// output and gas the view quotes: the gas includes the grant and the report's delivery.
+        fn reported_quote() -> OrderQuote {
+            let swap = usdc_weth_swap(report_policy());
+            let gas = swap
+                .protocol_state()
+                .get_amount_out(swap.amount_in().clone(), &usdc(), &weth())
+                .expect("amount out")
+                .gas
+                .to_u64()
+                .expect("gas fits in u64");
+            let amount_out = swap.amount_out().clone();
+            quote(swap, amount_out, gas)
+        }
+
+        /// A public quote of the same order that pays `amount_out`, 150,000 gas.
+        fn public_quote(amount_out: BigUint) -> OrderQuote {
+            let swap = Swap::new(
+                "pool-public".to_string(),
+                "uniswap_v2".to_string(),
+                usdc().address,
+                weth().address,
+                BigUint::from(10_000_000_000u64),
+                amount_out.clone(),
+                BigUint::from(150_000u64),
+                component("0x0000000000000000000000000000000000000001", &[usdc(), weth()]),
+                Box::new(MockProtocolSim::default()),
+            );
+            quote(swap, amount_out, 150_000)
+        }
+
+        /// Combines the reported quote with a public quote that pays 99% of it, under `context`.
+        fn combine(context: &SettleContext) -> (Vec<OrderQuote>, OrderQuote) {
+            let exclusive = reported_quote();
+            let public = public_quote(exclusive.amount_out() * 99u32 / 100u32);
+            let responses = OrderResponses {
+                order_id: "test-order".to_string(),
+                quotes: vec![
+                    worker_quote(("public_pool".to_string(), public.clone())),
+                    worker_quote(("exclusive_access_pool".to_string(), exclusive)),
+                ],
+                failed_solvers: vec![],
+            };
+            let combined = combine_with_surplus(
+                &responses,
+                &exclusive_access_pool_scopes(),
+                &QuoteOptions::default(),
+                vec![worker_quote(("public_pool".to_string(), public.clone())).quote],
+                1_000,
+                None,
+                context,
+            );
+            (combined, public)
+        }
+
+        fn context_at(price: u128) -> SettleContext {
+            SettleContext::new(Some(eth_report(U256::from(price))))
+        }
+
+        #[test]
+        fn test_combine_with_surplus_reported_leg() {
+            let context = context_at(USDC_WETH_PRICE);
+
+            let (combined, public) = combine(&context);
+
+            let head = &combined[0];
+            assert_eq!(head.worker_pool(), "exclusive_access_pool");
+            // The commitment is net of the route's gas, delivery of the report included, and
+            // still pays the public quote net of its gas.
+            let gas_cost = head.amount_out() - head.amount_out_net_gas();
+            assert_eq!(gas_cost, head.gas_estimate() * GAS_PRICE);
+            assert!(head.amount_out_net_gas() >= public.amount_out_net_gas());
+            let leg = &head.route().expect("route").swaps()[0];
+            assert_eq!(leg.price_report(), context.pyth_report());
+        }
+
+        #[test]
+        fn test_combine_with_surplus_toxic_leg() {
+            // WETH is worth 5% more at the report than at the pool's price: the leg pays about
+            // 95.5% of its output, below the public quote's 99%.
+            let (combined, _) = combine(&context_at(USDC_WETH_PRICE / 100 * 105));
+
+            assert_eq!(combined[0].worker_pool(), "public_pool");
+            assert!(combined
+                .iter()
+                .all(|quote| quote.surplus_amount().is_none()));
+        }
+
+        #[test]
+        fn test_combine_with_surplus_reported_leg_without_report() {
+            let (combined, _) = combine(&SettleContext::default());
+
+            assert_eq!(combined[0].worker_pool(), "public_pool");
+            assert!(combined
+                .iter()
+                .all(|quote| quote.surplus_amount().is_none()));
+        }
     }
 
     /// Builds an `OrderResponses` where both quotes carry explicit `amount_out_net_gas`.
