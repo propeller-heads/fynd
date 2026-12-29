@@ -15,6 +15,7 @@ use tycho_simulation::{
     tycho_common::{models::protocol::ProtocolComponent, Bytes},
 };
 
+use super::REPORTED_POLICY_VERSION;
 use crate::{
     bps,
     encoding::exclusive_swap::{deadline_after, input_floor_factor_bps, ExclusiveSwapSigner},
@@ -54,10 +55,6 @@ mod reported {
         }
     }
 }
-
-/// The version of a `FyndPolicy` whose grants carry a Pyth report, which is also its EIP-712
-/// domain version.
-const REPORTED_POLICY_VERSION: u64 = 2;
 
 /// Input the grant allows above the quoted input, in basis points.
 ///
@@ -212,15 +209,22 @@ pub(super) fn derive_grant_fee(
         .map_err(|_| SolveError::FailedEncoding(format!("Curve grant fee {fee} overflows u64")))
 }
 
-/// Finds `token`'s index in the pool's `coins` attribute.
-fn find_coin_index(component: &ProtocolComponent, token: &Bytes) -> Result<u8, SolveError> {
+/// The pool's coins in pool order, from its `coins` attribute.
+///
+/// # Errors
+/// Errors if the attribute is missing or is not a JSON list of addresses.
+pub(super) fn pool_coins(component: &ProtocolComponent) -> Result<Vec<Bytes>, SolveError> {
     let coins = component
         .static_attributes
         .get("coins")
         .ok_or_else(|| SolveError::FailedEncoding("Curve pool has no coins attribute".into()))?;
-    let coins: Vec<Bytes> = serde_json::from_slice(coins)
-        .map_err(|e| SolveError::FailedEncoding(format!("invalid Curve coins attribute: {e}")))?;
-    let index = coins
+    serde_json::from_slice(coins)
+        .map_err(|e| SolveError::FailedEncoding(format!("invalid Curve coins attribute: {e}")))
+}
+
+/// Finds `token`'s index in the pool's `coins` attribute.
+fn find_coin_index(component: &ProtocolComponent, token: &Bytes) -> Result<u8, SolveError> {
+    let index = pool_coins(component)?
         .iter()
         .position(|coin| coin == token)
         .ok_or_else(|| {
@@ -242,8 +246,8 @@ fn grant_digest(grant: &Grant, chain_id: u64, policy: Address) -> B256 {
     grant.eip712_signing_hash(&domain)
 }
 
-/// The EIP-712 hash a policy of version 2 recovers the controller from. Its domain version is the
-/// policy version.
+/// The EIP-712 hash a policy of version 2 recovers the controller from. Its EIP-712 domain version
+/// is `"2"`, the policy version ([`REPORTED_POLICY_VERSION`]).
 fn reported_grant_digest(grant: &reported::Grant, chain_id: u64, policy: Address) -> B256 {
     let domain = eip712_domain! {
         name: "FyndPolicy",

@@ -7,11 +7,15 @@ mod grant;
 
 use std::sync::Arc;
 
-use alloy::primitives::U256;
+use alloy::primitives::{address, Address, U256};
 use num_bigint::BigUint;
 use tycho_simulation::{
     evm::protocol::curve::CurveState,
-    tycho_common::{models::token::Token, simulation::protocol_sim::ProtocolSim, Bytes},
+    tycho_common::{
+        models::{token::Token, Chain},
+        simulation::protocol_sim::ProtocolSim,
+        Bytes,
+    },
 };
 
 use crate::{
@@ -22,8 +26,12 @@ use crate::{
     SolveError, Swap,
 };
 
-/// The version of a `FyndPolicy` that checks a granted swap against a Pyth report.
+/// The version of a `FyndPolicy` that checks a granted swap against a Pyth report, which is also
+/// the EIP-712 domain version of its grants.
 const REPORTED_POLICY_VERSION: u64 = 2;
+
+/// USDC on Ethereum, which a policy of version 2 counts as $1 in its coin 0.
+const ETHEREUM_USDC: Address = address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
 
 /// Curve pools with a `FyndPolicy`. A pool is dual while its policy's controller and router match
 /// Fynd's [`Grantor`], its minimum fee is a valid Curve fee, and the policy is not killed.
@@ -69,6 +77,7 @@ impl ExclusiveProtocol for Curve {
         if u64::try_from(curve.policy().version()) != Ok(REPORTED_POLICY_VERSION) {
             return Ok(LegSettlement { amount_out: committed.clone(), report: None });
         }
+        check_reported_pool_coins(swap)?;
         let report = context
             .pyth_report()
             .ok_or(LegRefusal::NoReport)?;
@@ -97,6 +106,31 @@ impl ExclusiveProtocol for Curve {
             report: Some(Arc::clone(report)),
         })
     }
+}
+
+/// Checks that the pool of `swap` holds USDC then WETH, the pair Fynd's ETH/USD report prices.
+///
+/// A policy of version 2 values coin 1 in coin 0 at the report's price, so Fynd's ETH/USD report
+/// is the right price only for a pool of USDC (the policy counts its coin 0 as $1) then WETH, on
+/// Ethereum. Any other pool would check the swap against a wrong price.
+fn check_reported_pool_coins(swap: &Swap) -> Result<(), LegRefusal> {
+    let component = swap.protocol_component();
+    let coins = grant::pool_coins(component).map_err(|e| LegRefusal::Pricing(e.to_string()))?;
+    let weth = component
+        .chain
+        .wrapped_native_token()
+        .map(|token| token.address);
+    let usdc = Bytes::from(ETHEREUM_USDC.as_slice());
+    let priced_by_report =
+        component.chain == Chain::Ethereum && weth.is_some_and(|weth| coins == [usdc, weth]);
+    if !priced_by_report {
+        return Err(LegRefusal::Pricing(format!(
+            "the policy of {} checks a report Fynd cannot price: its coins are not USDC then WETH \
+             on Ethereum",
+            swap.component_id()
+        )));
+    }
+    Ok(())
 }
 
 /// A token that carries only `address`: Curve's report quote finds a coin by its address and
@@ -218,14 +252,42 @@ pub(crate) mod test_curve {
     /// report (`feed::pyth_report::test_reports`).
     pub(crate) const USDC_WETH_PRICE: u128 = 2_057_178_415_520_000_000_000;
 
-    /// USDC (`0x01..`, 6 decimals) of a [`usdc_weth_state`] pool.
+    /// USDC on Ethereum (6 decimals), coin 0 of a [`usdc_weth_state`] pool.
     pub(crate) fn usdc() -> Token {
-        Token::new(&Bytes::from([1u8; 20]), "USDC", 6, 0, &[], Chain::Ethereum, 100)
+        let address = Bytes::from(super::ETHEREUM_USDC.as_slice());
+        Token::new(&address, "USDC", 6, 0, &[], Chain::Ethereum, 100)
     }
 
-    /// WETH (`0x02..`, 18 decimals) of a [`usdc_weth_state`] pool.
+    /// WETH on Ethereum (18 decimals), coin 1 of a [`usdc_weth_state`] pool.
     pub(crate) fn weth() -> Token {
-        Token::new(&Bytes::from([2u8; 20]), "WETH", 18, 0, &[], Chain::Ethereum, 100)
+        let address = Chain::Ethereum
+            .wrapped_native_token()
+            .expect("Ethereum has a wrapped native token")
+            .address;
+        Token::new(&address, "WETH", 18, 0, &[], Chain::Ethereum, 100)
+    }
+
+    /// The Curve component `id` on Ethereum whose `coins` attribute lists `coins` in pool order.
+    pub(crate) fn curve_component(id: &str, coins: &[Token]) -> ProtocolComponent {
+        let addresses: Vec<String> = coins
+            .iter()
+            .map(|coin| coin.address.to_string())
+            .collect();
+        let mut component = ProtocolComponent {
+            id: id.to_string(),
+            protocol_system: "vm:curve".to_string(),
+            chain: Chain::Ethereum,
+            tokens: coins
+                .iter()
+                .map(|coin| coin.address.clone())
+                .collect(),
+            ..Default::default()
+        };
+        component.static_attributes.insert(
+            "coins".to_string(),
+            Bytes::from(serde_json::to_vec(&addresses).expect("serialize coins")),
+        );
+        component
     }
 
     /// A balanced TwoCrypto-NG pool of 2,057,178 USDC and 1,000 WETH at [`USDC_WETH_PRICE`], with
@@ -267,7 +329,7 @@ pub(crate) mod test_curve {
             .get_amount_out(amount_in.clone(), &usdc(), &weth())
             .expect("amount out")
             .amount;
-        let component = ProtocolComponent { chain: Chain::Ethereum, ..Default::default() };
+        let component = curve_component("curve", &[usdc(), weth()]);
         Swap::new(
             "curve".to_string(),
             "vm:curve".to_string(),
@@ -368,6 +430,31 @@ mod tests {
             .expect("settlement");
 
         assert_eq!(settlement, LegSettlement { amount_out: committed(&swap), report: None });
+    }
+
+    #[test]
+    fn test_settle_coins_not_priced_by_report() {
+        // The same pool's swap, but listed as a WETH/USDC pool: the ETH/USD report would price it
+        // the wrong way round.
+        let swap = usdc_weth_swap(report_policy());
+        let swap = Swap::new(
+            swap.component_id().to_string(),
+            swap.protocol().to_string(),
+            swap.token_in().clone(),
+            swap.token_out().clone(),
+            swap.amount_in().clone(),
+            swap.amount_out().clone(),
+            swap.gas_estimate().clone(),
+            curve_component("curve", &[weth(), usdc()]),
+            swap.protocol_state().clone_box(),
+        );
+
+        let result = Curve.settle(&swap, &committed(&swap), &context_at(USDC_WETH_PRICE));
+
+        assert!(
+            matches!(&result, Err(LegRefusal::Pricing(message)) if message.contains("USDC then WETH")),
+            "got {result:?}"
+        );
     }
 
     #[test]

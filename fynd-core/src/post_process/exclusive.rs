@@ -1096,7 +1096,8 @@ mod tests {
         use crate::{
             algorithm::test_utils::order,
             exclusive_protocol::test_curve::{
-                grantor, report_policy, usdc, usdc_weth_state, weth, USDC_WETH_PRICE,
+                curve_component, grantor, report_policy, usdc, usdc_weth_state, weth,
+                USDC_WETH_PRICE,
             },
             feed::{
                 market_data::MarketState,
@@ -1128,7 +1129,7 @@ mod tests {
             let (usdc, weth) = (usdc(), weth());
             insert_component(
                 &market,
-                component_with_protocol("curve_v2", "vm:curve", &[usdc.clone(), weth.clone()]),
+                curve_component("curve_v2", &[usdc.clone(), weth.clone()]),
                 &[&usdc, &weth],
                 curve,
             )
