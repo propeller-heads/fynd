@@ -1521,7 +1521,7 @@ mod tests {
         use std::collections::HashMap as StdHashMap;
 
         use tycho_simulation::tycho_client::feed::{
-            synchronizer::StateSyncMessage, BlockHeader, FeedMessage,
+            synchronizer::StateSyncMessage, BlockHeader, FeedMessage, SynchronizerState,
         };
 
         use super::{super::decode_recorded_messages, *};
@@ -1531,9 +1531,13 @@ mod tests {
             FeedMessage {
                 state_msgs: StdHashMap::from([(
                     "uniswap_v2".to_string(),
-                    StateSyncMessage { header, ..Default::default() },
+                    StateSyncMessage { header: header.clone(), ..Default::default() },
                 )]),
-                sync_states: StdHashMap::new(),
+                // A stream lists each extractor's synchronizer, which tycho's decoder requires.
+                sync_states: StdHashMap::from([(
+                    "uniswap_v2".to_string(),
+                    SynchronizerState::Ready(header),
+                )]),
             }
         }
 

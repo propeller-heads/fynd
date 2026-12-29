@@ -396,9 +396,11 @@ impl QuoteSimulator {
             return Ok(simulator);
         }
         let block_time = chain
-            .try_block_time_secs()
-            .map_err(|error| format!("block time for {chain:?}: {error}"))?;
-        Ok(simulator.with_block_time(Duration::from_secs(block_time)))
+            .try_block_timing()
+            .map_err(|error| format!("block time for {chain:?}: {error}"))?
+            .expected_interval()
+            .get();
+        Ok(simulator.with_block_time(block_time))
     }
 
     /// Simulates an encoded quote, and records the metrics of the result.
