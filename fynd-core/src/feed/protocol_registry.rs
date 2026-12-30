@@ -486,9 +486,6 @@ fn register_exchange(
             tvl_filter.clone(),
             Some(liquidityparty_killed_pools_filter),
         ),
-        "vm:bopamm" => {
-            builder.exchange::<EVMPoolState<PreCachedDB>>("vm:bopamm", tvl_filter.clone(), None)
-        }
         "vm:fermiswap" => {
             builder.exchange::<EVMPoolState<PreCachedDB>>("vm:fermiswap", tvl_filter.clone(), None)
         }
@@ -719,7 +716,7 @@ fn select_decodable_systems(
 /// measures block by block is not, for those pools.
 ///
 /// Replay installs no state-override providers. A live feed installs the Titan provider for
-/// `vm:fermiswap` and `vm:bopamm`, so replay quotes those pools from their Tycho state only.
+/// `vm:fermiswap`, so replay quotes those pools from their Tycho state only.
 ///
 /// # Errors
 ///
