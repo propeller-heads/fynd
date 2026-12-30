@@ -1,4 +1,13 @@
 
+## [0.130.3](https://github.com/propeller-heads/fynd/compare/0.130.2...0.130.3) (2026-12-30)
+
+### Bug Fixes
+
+- Fix the build against tycho 0.580 and later, which replaced the chain block time API. Fynd now requires tycho 0.580.0 or newer and locks 0.582.0, so the LiquidFi executors in 0.582.0 are usable. The Nexus client and quote simulator now use each chain's real block interval, such as 200 ms on Base and 450 ms on BSC, instead of whole seconds. ([f8f422e](https://github.com/propeller-heads/fynd/commit/f8f422e6efbb018e998a7b0148b89a7454593a09))
+- Fix the quote simulator giving up too early when the node doesn't have a block yet. It now waits at least 2 s, so fast chains like Base no longer exhaust their retries in about 400 ms. ([36ff2fb](https://github.com/propeller-heads/fynd/commit/36ff2fbb2441587135ebb2520214346ca36fad69))
+- Fix the Nexus maximum block lag, which truncated the block time to whole seconds. The lag is now calculated from the full block interval: 20 blocks on Polygon, 66 on BSC and 150 on Base. A zero block time allows no lag. ([398e2ea](https://github.com/propeller-heads/fynd/commit/398e2eac843ce2a0da0f4f74aceaf2fd50600f9d))
+
+
 ## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
 
 ### Bug Fixes
