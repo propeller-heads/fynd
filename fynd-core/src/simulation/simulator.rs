@@ -203,6 +203,9 @@ pub struct QuoteSimulator {
 const BLOCK_RETRY_FIRST_DELAY: Duration = Duration::from_millis(500);
 /// Longest total wait for a block that the node does not have, in block times.
 const BLOCK_RETRY_BLOCKS: u32 = 2;
+/// Shortest total wait for a block that the node does not have. How far a node trails the
+/// stream depends on propagation and import time, which do not shrink with the block time.
+const BLOCK_RETRY_MIN_BUDGET: Duration = Duration::from_secs(2);
 /// Block time of a simulator that is built without a chain, or that runs on the latest block.
 const DEFAULT_BLOCK_TIME: Duration = Duration::from_secs(12);
 
@@ -396,9 +399,11 @@ impl QuoteSimulator {
             return Ok(simulator);
         }
         let block_time = chain
-            .try_block_time_secs()
-            .map_err(|error| format!("block time for {chain:?}: {error}"))?;
-        Ok(simulator.with_block_time(Duration::from_secs(block_time)))
+            .try_block_timing()
+            .map_err(|error| format!("block time for {chain:?}: {error}"))?
+            .expected_interval()
+            .get();
+        Ok(simulator.with_block_time(block_time))
     }
 
     /// Simulates an encoded quote, and records the metrics of the result.
@@ -470,7 +475,8 @@ impl QuoteSimulator {
     ///
     /// When the node does not have that block yet, waits and tries again. The first wait is 500 ms,
     /// and each later wait is twice as long. The retries stop when the waits add up to two block
-    /// times, or when the request timeout leaves no time for one more try.
+    /// times or 2 s, whichever is longer, or when the request timeout leaves no time for one more
+    /// try.
     ///
     /// # Arguments
     ///
@@ -489,7 +495,7 @@ impl QuoteSimulator {
         envelope: SimulationEnvelope,
     ) -> SimulationAttempt {
         let deadline = Instant::now() + self.request_timeout;
-        let budget = self.block_time * BLOCK_RETRY_BLOCKS;
+        let budget = (self.block_time * BLOCK_RETRY_BLOCKS).max(BLOCK_RETRY_MIN_BUDGET);
         let mut waited = Duration::ZERO;
         let mut delay = BLOCK_RETRY_FIRST_DELAY;
         loop {

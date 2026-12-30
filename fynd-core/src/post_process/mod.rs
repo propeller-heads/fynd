@@ -2,7 +2,7 @@
 //!
 //! A pool config lists post-processors by name. Each worker builds one instance of each, keeps it
 //! in step with the market events the worker sees, and runs the instances in config order on the
-//! [`RouteResult`](crate::types::RouteResult) its algorithm returned. The worker checks the
+//! [`RouteResult`] its algorithm returned. The worker checks the
 //! algorithm's route first, then runs the post-processors, then checks the processed route. The
 //! router ranks the quote after that.
 //!

@@ -3,7 +3,7 @@
 //!
 //! The JSON shape is the wire format the collector accepts on `POST /v1/records`
 //! (fynd-hosted-service, `crates/collector`); the two field lists must match. Like the
-//! [`ReplayRequest`](crate::api::request_capture::ReplayRequest) it embeds, the record is an
+//! [`ReplayRequest`] it embeds, the record is an
 //! allowlist by construction: every field is copied by name, so `sender`, `receiver`, signatures
 //! and fee breakdowns cannot leak into it as fields of their own.
 //!

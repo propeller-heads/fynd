@@ -9,7 +9,7 @@
 //! # Adding a New Algorithm
 //!
 //! **External:** Implement the `Algorithm` trait in your own crate and plug it into a
-//! [`WorkerPoolBuilder`] via
+//! [`WorkerPoolBuilder`](crate::worker_pool::pool::WorkerPoolBuilder) via
 //! [`with_algorithm`](crate::worker_pool::pool::WorkerPoolBuilder::with_algorithm). No changes
 //! to fynd-core required. See the `custom_algorithm` example.
 //!

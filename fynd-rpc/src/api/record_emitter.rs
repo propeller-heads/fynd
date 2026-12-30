@@ -1,6 +1,6 @@
 //! The bounded queue between the quote handler and the task that sends records to the collector.
 //!
-//! The handler hands every finished [`QuoteRecord`](crate::api::record::QuoteRecord) to
+//! The handler hands every finished [`QuoteRecord`] to
 //! [`RecordEmitter::emit`], which neither blocks nor fails: a record the queue has no room for is
 //! dropped and counted. Dropping the incoming record rather than evicting an older one leaves the
 //! store a clean prefix of the traffic while the collector is out, instead of a sample with gaps.

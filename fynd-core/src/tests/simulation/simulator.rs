@@ -546,14 +546,22 @@ async fn test_simulation_waits_for_a_node_that_does_not_have_the_block_yet() {
     assert!(started.elapsed() >= Duration::from_millis(1_500), "waited 500 ms, then 1 s");
 }
 
+#[rstest::rstest]
+// Two block times: asked at 0, 500 ms, 1.5 s and 2.4 s.
+#[case::two_block_times(Duration::from_millis(1_200), Duration::from_millis(2_400))]
+// Two 200 ms Base blocks would be 400 ms; the floor waits 2 s: asked at 0, 500 ms, 1.5 s and 2 s.
+#[case::floor_on_fast_chains(Duration::from_millis(200), Duration::from_secs(2))]
 #[tokio::test]
-async fn test_simulation_gives_up_on_the_block_after_two_block_times() {
+async fn test_simulation_gives_up_on_the_block_after_its_budget(
+    #[case] block_time: Duration,
+    #[case] budget: Duration,
+) {
     let server = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any())
         .respond_with(HeaderNotFound)
         .mount(&server)
         .await;
-    let simulator = http_simulator(&server, Duration::from_millis(400), TEST_TIMEOUT);
+    let simulator = http_simulator(&server, block_time, TEST_TIMEOUT);
     let started = std::time::Instant::now();
 
     let attempt = simulator
@@ -569,14 +577,14 @@ async fn test_simulation_gives_up_on_the_block_after_two_block_times() {
         matches!(&attempt, SimulationAttempt::BlockUnavailable { reason } if reason.contains("header not found")),
         "a node failure, not a failed or reverted call"
     );
-    assert!(elapsed >= Duration::from_millis(800), "waited two block times: {elapsed:?}");
-    assert!(elapsed < Duration::from_millis(1_500), "and no longer: {elapsed:?}");
+    assert!(elapsed >= budget, "waited the budget: {elapsed:?}");
+    assert!(elapsed < budget + Duration::from_millis(700), "and no longer: {elapsed:?}");
     let requests = server
         .received_requests()
         .await
         .unwrap_or_default()
         .len();
-    assert_eq!(requests, 3, "asked at 0, 500 ms and 800 ms");
+    assert_eq!(requests, 4, "asked at 0, 500 ms, 1.5 s and at the budget");
 }
 
 #[tokio::test]

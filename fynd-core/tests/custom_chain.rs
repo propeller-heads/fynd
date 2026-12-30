@@ -10,7 +10,9 @@ const CHAINS_YAML: &str = r#"
 chains:
   - name: tempo
     chain_id: 12345
-    block_time_secs: 1
+    block_timing:
+      type: exact
+      interval_ms: 1000
     native:
       address: "0x0000000000000000000000000000000000000000"
       symbol: "ETH"

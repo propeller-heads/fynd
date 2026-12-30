@@ -330,12 +330,16 @@ impl<Output: Clone> NexusDerivedClient<Output> {
     }
 }
 
-/// How many market blocks `max_age` spans when each block takes `block_time`.
+/// How many whole market blocks `max_age` spans when each block takes `block_time`.
 ///
-/// A block time under one second counts as one second, so the lag never exceeds the age in
-/// seconds and a zero block time cannot divide by zero.
+/// The division keeps sub-second block times exact, so the lag never exceeds `max_age` in real
+/// time. A zero block time allows no lag: only a snapshot of the current block is used.
 fn max_block_lag(max_age: Duration, block_time: Duration) -> u64 {
-    max_age.as_secs() / block_time.as_secs().max(1)
+    let blocks = max_age
+        .as_nanos()
+        .checked_div(block_time.as_nanos())
+        .unwrap_or(0);
+    u64::try_from(blocks).unwrap_or(u64::MAX)
 }
 
 /// Adds one to `in_sync_blocks` when `market_block` is newer than the last block counted.
@@ -800,18 +804,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::ethereum(30, 12, 2)]
-    #[case::base(30, 2, 15)]
-    #[case::one_second_blocks(30, 1, 30)]
-    #[case::zero_block_time(30, 0, 30)]
-    #[case::block_longer_than_age(30, 60, 0)]
+    #[case::ethereum(12_000, 2)]
+    #[case::polygon(1_500, 20)]
+    #[case::unichain(1_000, 30)]
+    #[case::bsc(450, 66)]
+    #[case::base(200, 150)]
+    #[case::block_longer_than_age(60_000, 0)]
+    #[case::zero_block_time(0, 0)]
     fn test_max_block_lag_from_age_and_block_time(
-        #[case] age_secs: u64,
-        #[case] block_time_secs: u64,
+        #[case] block_time_ms: u64,
         #[case] expected: u64,
     ) {
-        let lag =
-            max_block_lag(Duration::from_secs(age_secs), Duration::from_secs(block_time_secs));
+        let lag = max_block_lag(Duration::from_secs(30), Duration::from_millis(block_time_ms));
 
         assert_eq!(lag, expected);
     }

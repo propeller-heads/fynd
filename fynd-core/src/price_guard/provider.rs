@@ -1,6 +1,6 @@
 //! Price provider trait and types.
 //!
-//! Defines the [`provider::PriceProvider`] trait for fetching external token prices and supporting
+//! Defines the [`PriceProvider`] trait for fetching external token prices and supporting
 //! error and result types.
 
 use num_bigint::BigUint;

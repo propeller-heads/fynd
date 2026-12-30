@@ -214,7 +214,10 @@ impl ComputationManagerConfig {
         client: NexusClient,
         chain: &Chain,
     ) -> Result<Self, ChainConfigError> {
-        let block_time = Duration::from_secs(chain.try_block_time_secs()?);
+        let block_time = chain
+            .try_block_timing()?
+            .expected_interval()
+            .get();
         self.nexus = Some(NexusSetting { client, block_time });
         Ok(self)
     }

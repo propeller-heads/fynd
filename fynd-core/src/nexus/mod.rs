@@ -1,7 +1,7 @@
 //! State that pods share through a `fynd-nexus` service, and the messages that carry it.
 //!
 //! The service holds one connection per source and keeps the latest state of each in memory. Pods
-//! poll it over HTTP. Each response carries a [`NexusMessage`](crate::nexus::NexusMessage) as JSON.
+//! poll it over HTTP. Each response carries a [`NexusMessage`] as JSON.
 
 pub mod client;
 pub mod derived;

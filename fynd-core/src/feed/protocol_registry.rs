@@ -486,9 +486,6 @@ fn register_exchange(
             tvl_filter.clone(),
             Some(liquidityparty_killed_pools_filter),
         ),
-        "vm:bopamm" => {
-            builder.exchange::<EVMPoolState<PreCachedDB>>("vm:bopamm", tvl_filter.clone(), None)
-        }
         "vm:fermiswap" => {
             builder.exchange::<EVMPoolState<PreCachedDB>>("vm:fermiswap", tvl_filter.clone(), None)
         }
@@ -719,7 +716,7 @@ fn select_decodable_systems(
 /// measures block by block is not, for those pools.
 ///
 /// Replay installs no state-override providers. A live feed installs the Titan provider for
-/// `vm:fermiswap` and `vm:bopamm`, so replay quotes those pools from their Tycho state only.
+/// `vm:fermiswap`, so replay quotes those pools from their Tycho state only.
 ///
 /// # Errors
 ///
@@ -1521,7 +1518,7 @@ mod tests {
         use std::collections::HashMap as StdHashMap;
 
         use tycho_simulation::tycho_client::feed::{
-            synchronizer::StateSyncMessage, BlockHeader, FeedMessage,
+            synchronizer::StateSyncMessage, BlockHeader, FeedMessage, SynchronizerState,
         };
 
         use super::{super::decode_recorded_messages, *};
@@ -1531,9 +1528,13 @@ mod tests {
             FeedMessage {
                 state_msgs: StdHashMap::from([(
                     "uniswap_v2".to_string(),
-                    StateSyncMessage { header, ..Default::default() },
+                    StateSyncMessage { header: header.clone(), ..Default::default() },
                 )]),
-                sync_states: StdHashMap::new(),
+                // A stream lists each extractor's synchronizer, which tycho's decoder requires.
+                sync_states: StdHashMap::from([(
+                    "uniswap_v2".to_string(),
+                    SynchronizerState::Ready(header),
+                )]),
             }
         }
 

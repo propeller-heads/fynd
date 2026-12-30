@@ -1,10 +1,10 @@
 //! Core type definitions for Fynd.
 //!
 //! This module contains all shared types used across the solver:
-//! - [`types::quote`] - Public API types (requests, responses, routes, swaps)
-//! - [`types::primitives`] - Basic types like ComponentId, ProtocolSystem, GasPrice
-//! - [`types::internal`] - Internal task and error types
-//! - [`types::constants`] - Protocol gas costs and native token addresses
+//! - [`quote`] - Public API types (requests, responses, routes, swaps)
+//! - [`primitives`] - Basic types like ComponentId, ProtocolSystem, GasPrice
+//! - [`internal`] - Internal task and error types
+//! - [`constants`] - Protocol gas costs and native token addresses
 
 /// Protocol gas costs and native token addresses per chain.
 pub mod constants;

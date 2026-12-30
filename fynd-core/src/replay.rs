@@ -1,5 +1,5 @@
 //! Re-execute an already-built [`Route`] against a (possibly newer)
-//! [`MarketState`](crate::feed::market_data::MarketState).
+//! [`MarketState`].
 //!
 //! A route emitted by a solving algorithm pins pools, token order, and split fractions. Replaying
 //! it against a later block's pool states answers "what would this exact route have produced at
