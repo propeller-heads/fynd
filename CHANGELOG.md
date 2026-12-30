@@ -1,4 +1,13 @@
 
+## [0.130.3](https://github.com/propeller-heads/fynd/compare/0.130.2...0.130.3) (2026-12-30)
+
+### Bug Fixes
+
+* build on tycho 0.580, which replaced the chain block time ([f8f422e](https://github.com/propeller-heads/fynd/commit/f8f422e6efbb018e998a7b0148b89a7454593a09))
+* wait at least 2 s for a block the node does not have ([36ff2fb](https://github.com/propeller-heads/fynd/commit/36ff2fbb2441587135ebb2520214346ca36fad69))
+* count the Nexus lag in real block time ([398e2ea](https://github.com/propeller-heads/fynd/commit/398e2eac843ce2a0da0f4f74aceaf2fd50600f9d))
+
+
 ## [0.130.2](https://github.com/propeller-heads/fynd/compare/0.130.1...0.130.2) (2026-12-23)
 
 ### Bug Fixes
