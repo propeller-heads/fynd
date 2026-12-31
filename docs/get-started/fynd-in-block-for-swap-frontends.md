@@ -65,13 +65,36 @@ Use this path when you prepare the calldata yourself. Your aggregator's API does
 
 Fynd InBlock preserves your fee only when it knows its rate. It learns the fee rate from the original calldata, or from an explicit order. In path A, the aggregator API controls the explicit order. In path B, you control it.
 
-On a replaced swap, the Fynd router pays this fee in the output token, as a balance in the Fynd router. You can withdraw this balance at any time.
+On a replaced swap, the Fynd router pays this fee in the output token, as a balance in the Fynd router. You can [withdraw this balance](#withdraw-your-fees) at any time.
 
 {% hint style="warning" %}
 If Fynd InBlock does not know your fee rate, you get no fee on a replaced swap.
 {% endhint %}
 
 In path B, your contract can also take the fee from the output after the swap. Fynd InBlock then does not need to know the fee.
+
+### Withdraw your fees
+
+To withdraw, call `withdraw(address token, uint256 amount)` on the Fynd router (`TychoRouterV3`), not on the Fynd InBlock router. Only the fee receiver can withdraw its balance, and the router sends the tokens to the caller. If your fee receiver is a contract, it must be able to make this call.
+
+```bash
+FYND_ROUTER=0x...   # router_address from /v1/info
+FEE_RECEIVER=0x...  # the address that receives your fee
+TOKEN=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48  # USDC
+
+# Read your balance
+cast call $FYND_ROUTER "balanceOf(address,uint256)(uint256)" $FEE_RECEIVER $TOKEN \
+  --rpc-url $RPC_URL
+
+# Withdraw 100 USDC, signed by the fee receiver
+cast send $FYND_ROUTER "withdraw(address,uint256)" $TOKEN 100000000 \
+  --rpc-url $RPC_URL --private-key $FEE_RECEIVER_KEY
+```
+
+* **Amount.** Use the token's smallest unit. The call reverts if the amount is zero or more than your balance.
+* **One call per token.** You have a separate balance for each output token. To find your tokens, read the `FeesTaken` events of the router. They list the token, the fee receivers and the amounts.
+* **Native ETH.** Use `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` as the token.
+* **One balance per router.** Each chain has its own router. When Fynd deploys a new router, your earlier fees stay in the old one. Withdraw them there with the same call.
 
 ## Protections for your users
 
