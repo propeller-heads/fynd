@@ -213,6 +213,7 @@ The response contains the route, the expected `amount_out`, gas estimate, and th
 | `route.swaps[].component_id` | Internal ID for the liquidity venue used (pool/curve/vault). Not directly an on-chain address. |
 | `route.swaps[].protocol` | Protocol name. The `vm:` prefix denotes a virtual-machine venue. See [supported protocols](https://docs.propellerheads.xyz/tycho/for-solvers/supported-protocols). |
 | `route.swaps[].split` | Fraction of the input amount routed through this swap. `"0"` means "the remainder of the input" (the last leg of a split group), not 0%. A single-swap route shows `split: "0"`. |
+| `route.swaps[].simulation_overrides` | The account state a pAMM swap was priced on, for simulating the transaction or estimating its gas. Ethereum only, and absent when a swap has none. See [Estimate gas for pAMM routes](#estimate-gas-for-pamm-routes). |
 | `block` | The block the quote is valid against. Submit the encoded transaction promptly — see [Quote validity](#quote-validity). |
 | `transaction` | `null` unless `encoding_options` is set. See step 4. |
 | `order_id` | Correlation ID for this quote. Not queryable after the fact. |
@@ -309,7 +310,54 @@ cast send 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 \
   --rpc-url $RPC_URL --private-key $PRIVATE_KEY
 ```
 
-With approval in place, sign and broadcast `transaction` (the `{to, value, data}` object) from your `sender` wallet. If `transaction.gas` is absent, estimate with `eth_estimateGas` first.
+With approval in place, sign and broadcast `transaction` (the `{to, value, data}` object) from your `sender` wallet. If `transaction.gas` is absent, estimate with `eth_estimateGas` first. On Ethereum, a route through a pAMM needs [state overrides](#estimate-gas-for-pamm-routes) for that estimate.
+
+#### Estimate gas for pAMM routes
+
+A pAMM (proprietary AMM) quote prices the block being built, on venue state that is not on chain yet. If you call `eth_estimateGas` on plain chain state, the pAMM usually rejects the swap as stale and only the cheaper fallback pool runs. The estimate is then too low, and the transaction can run out of gas when the pAMM is fresh in the block that includes it.
+
+Estimate on the state the quote was priced on instead. The quote response already carries it, with no extra request or option: each pAMM swap in `orders[].route.swaps[]` has a `simulation_overrides` field.
+
+```json
+"simulation_overrides": {
+  "block_number": 26201954,
+  "block_timestamp": 1792115924,
+  "accounts": {
+    "0xb261ef0a97bc7cf3af2025ab6b3792e6062d3d4a": {
+      "balance": "0x0",
+      "nonce": "0x1",
+      "stateDiff": {
+        "0x0000000000000000000000000000000000000000000000000000000000000000": "0x000000006ad184d800003c06d28e200000000000000000000000000090db0604"
+      }
+    }
+  }
+}
+```
+
+Pass it to `eth_estimateGas` on your own node:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "eth_estimateGas",
+  "params": [
+    { "from": "0xYourWalletAddress", "to": "<transaction.to>", "data": "<transaction.data>", "value": "0x0" },
+    "0x18fcf61",
+    { "0xb261ef0a97bc7cf3af2025ab6b3792e6062d3d4a": { "balance": "0x0", "nonce": "0x1", "stateDiff": { /* ... */ } } },
+    { "number": "0x18fcf62", "time": "0x6ad184d4" }
+  ]
+}
+```
+
+1. **Transaction** — the transaction you will send. If your own contract calls the Fynd router, estimate that outer transaction.
+2. **Block** — `block_number - 1`, as hex.
+3. **State overrides** — `accounts`, unchanged. It already has the format the node expects.
+4. **Block overrides** — `block_number` and `block_timestamp`, as hex. Without them the pAMM still sees its price as stale. Your node must support block overrides in `eth_estimateGas`.
+
+For a route with several pAMM swaps, merge their `accounts` per address and per storage slot. Where two swaps set the same value, keep the one with the newer `block_number`, or the later swap in the route when both name the same block. Estimate at the newest `block_number`, with its `block_timestamp`.
+
+**Use the order's `gas_estimate` as a floor.** Some swaps that depend on off-chain prices, such as those through Metric (`fallback:rfq:metric`), carry no overrides, so the node's estimate can still be too low. `gas_estimate` assumes every venue in the route fills. It covers the call to the Fynd router only, and it is a typical value rather than an upper bound. Set your gas limit to the higher of the node's estimate and `gas_estimate` plus your own contract's overhead, and add a safety margin.
 
 #### Quote validity
 
